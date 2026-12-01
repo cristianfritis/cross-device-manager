@@ -127,8 +127,9 @@ host. It is proven now: 305 nodes, 255 named, driven by element with no pointer.
 - [x] 8.2 Upload the run artifacts — a11y trees, captured panes, screenshots — so
       a failure is diagnosable without a local reproduction
 - [x] 8.3 Harness green on `HEAD` and red (51 findings) on `dcb25d4`, proving
-      the checks fail on the tree under test. **The CI job itself has not run** —
-      it is unexercised until pushed
+      the checks fail on the tree under test. **The CI job ran and passed on a
+      GitHub runner on 2026-08-31** — commit `a1f42e7`, run 33356711684, sweep
+      step conclusion `success` (not masked by `continue-on-error`)
 
 ## 9. Close-out
 
@@ -157,3 +158,31 @@ host. It is proven now: 305 nodes, 255 named, driven by element with no pointer.
       focused row horizontally by a varying amount between launches (recorded
       2026-07-27 as pre-existing and out of scope), which carries no colour
       information; every other row is still compared line by line
+
+## 11. First hosted CI execution (2026-08-31)
+
+- [x] 11.1 Push `a1f42e7` to `origin/feature/phase_9`
+- [x] 11.2 Confirm the `design-verification` job ran: run 33356711684, attempt 1,
+      job conclusion `success`
+- [x] 11.3 Confirm `continue-on-error` did NOT mask a failure — the "Design
+      verification sweep" STEP conclusion is `success`, which a masked failure
+      would report as `failure`
+- [x] 11.4 Confirm the compose build works on a hosted runner (the "Build the
+      unit image the design image layers on" step passed)
+- [x] 11.5 Confirm surfaces were uploaded: `design-verification-surfaces`,
+      918,069 bytes, not expired
+- [x] 11.6 **CLOSED AS BLOCKED.** Reading the job log or artifact to observe both
+      postures, the umockdev fixture and the fwupd double directly is not
+      possible from this environment: the log endpoint returns 403 (admin
+      rights required) and the artifact download 401, and the local `gh` token
+      is invalid. What stands in its place, in the spec's own vocabulary, is
+      *exercised but not directly observed*:
+      - the sweep STEP concluded `success`, and `run.sh` `exit 1`s if either
+        posture's fixture self-test fails while `assertions.py` exits 1 on any
+        finding, so exit 0 entails every posture and fixture assertion held;
+      - the sweep ran 193s, consistent with the full matrix and not with a
+        short-circuit;
+      - 918,069 bytes of captured surfaces were uploaded.
+      This is inference from the harness's own exit semantics, not observation.
+      Anyone with repository credentials can close it properly by reading the
+      artifact from run 33356711684

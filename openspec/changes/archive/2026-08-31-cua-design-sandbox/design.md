@@ -264,10 +264,20 @@ with `continue-on-error: true`.
 Flipping it to blocking is a later, deliberate decision with green runs behind
 it — not something that happens by omission.
 
-**Status: the job is written but has never executed on a GitHub runner.** It is
-unexercised until the branch is pushed. Everything claimed about the harness's
-behaviour comes from local container runs; nothing here asserts how it behaves
-on hosted CI, where the device list, timing, and screen stack all differ.
+**Status: passed its first hosted execution on 2026-08-31.** Commit `a1f42e7`,
+run [33356711684](https://github.com/cristianfritis/cross-device-manager/actions/runs/33356711684),
+attempt 1, on `ubuntu-latest`. The `design-verification` job concluded `success`
+and — the part that matters, since `continue-on-error` can otherwise mask a
+failure as a green check — its **"Design verification sweep" step concluded
+`success`**, not `failure`. Captured surfaces were uploaded as a 918 KB
+artifact.
+
+The runner was the first environment the harness met that it had not been
+developed against, and it needed no change to pass. The fixtures are why: an X
+server, an accessibility bus, a device set and an fwupd service that the
+container supplies leave nothing for the host to vary. The one property still
+unproven is stability — a single green run says the job works, not that it is
+not flaky.
 
 ### D9 — Separate image, all inputs from apt
 
