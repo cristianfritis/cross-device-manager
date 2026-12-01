@@ -7,11 +7,24 @@
 #include <string>
 #include <string_view>
 
+#include "devmgr/core/identity.hpp"
+
 namespace devmgr::core {
 namespace {
 
 // udev property keys. These arrive through Device::properties, which the Linux
 // enumerator fills from udev; other backends simply do not set them.
+//
+// They are a DERIVATION INPUT, not a display vocabulary, and are deliberately
+// left as raw udev names (design D13). Nothing renders them: they are read here
+// to compose a canonical device NAME, and the name is what a surface shows. The
+// product-facing detail rows live in core/device_detail_fields.hpp, whose keys
+// a backend writes explicitly.
+//
+// Stated residual: Linux does not publish detail fields through that vocabulary
+// yet. It could — the vocabulary is designed for it — but this change does not
+// do it, so on Linux the detail pane shows the model fields only. That is a
+// deliberate gap, recorded here rather than left to be discovered.
 constexpr std::string_view kVendorFromDatabase = "ID_VENDOR_FROM_DATABASE";
 constexpr std::string_view kModelFromDatabase = "ID_MODEL_FROM_DATABASE";
 constexpr std::string_view kSelfReportedModel = "ID_MODEL";
@@ -35,11 +48,6 @@ std::string trimmed(std::string value) {
     while (!value.empty() && isBlank(static_cast<unsigned char>(value.back()))) value.pop_back();
     const auto start = value.find_first_not_of(" \t\n\v\f\r");
     return start == std::string::npos ? std::string{} : value.substr(start);
-}
-
-std::string lastSegment(const std::string& path) {
-    const auto pos = path.find_last_of('/');
-    return pos == std::string::npos ? path : path.substr(pos + 1);
 }
 
 bool equalsIgnoringCase(std::string_view a, std::string_view b) {
@@ -90,12 +98,13 @@ bool looksLikeUsbPosition(std::string_view value) {
 }
 
 // True when Device::name is the mapper's last-resort sysname fallback rather
-// than a name a human wrote. Compared against the sysfs path first because that
-// is how the rest of the codebase defines "positional" (services::positionFor);
-// the shape checks then cover devices whose path is unknown to us.
+// than a name a human wrote. Compared against the identifier tail first because
+// that is how the rest of the codebase defines "positional"
+// (services::positionFor); the shape checks then cover devices whose identifier
+// is unknown to us.
 bool nameIsPositional(const Device& device) {
     if (device.name.empty()) return true;
-    const std::string position = lastSegment(device.sysfsPath);
+    const std::string position = identityTail(device.nativeId);
     if (!position.empty() && device.name == position) return true;
     return looksLikePciAddress(device.name) || looksLikeUsbPosition(device.name);
 }
@@ -124,7 +133,7 @@ bool dropLegalSuffix(std::string& vendor) {
     while (!vendor.empty() &&
            (vendor.back() == ',' || std::isspace(static_cast<unsigned char>(vendor.back())) != 0))
         vendor.pop_back();
-    const auto* hit = std::ranges::find_if(kLegalSuffixes, [&vendor](std::string_view suffix) {
+    const auto hit = std::ranges::find_if(kLegalSuffixes, [&vendor](std::string_view suffix) {
         if (vendor.size() <= suffix.size()) return false;  // never strip to nothing
         const char boundary = vendor[vendor.size() - suffix.size() - 1];
         return (boundary == ' ' || boundary == ',') &&
@@ -203,14 +212,14 @@ std::string displayDeviceName(const Device& device) {
 }
 
 std::string displayDeviceAddress(const Device& device) {
-    return lastSegment(device.sysfsPath);
+    return identityTail(device.nativeId);
 }
 
 std::string displayDeviceIdentity(const Device& device) {
     std::string ids;
     if (!device.vendorId.empty() || !device.productId.empty())
         ids = device.vendorId + ":" + device.productId;
-    std::string position = lastSegment(device.sysfsPath);
+    std::string position = identityTail(device.nativeId);
     if (ids.empty()) return position;
     if (position.empty()) return ids;
     return ids + " · " + position;

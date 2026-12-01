@@ -30,17 +30,7 @@
 #include "devmgr/app/status_line_vm.hpp"
 #include "devmgr/app/updates_vm.hpp"
 #include "devmgr/core/events.hpp"
-#include "devmgr/pal/interfaces.hpp"
-#include "devmgr/platform/linux/udev_device_enumerator.hpp"
-#include "devmgr/platform/linux/udev_hotplug_monitor.hpp"
-#include "devmgr/platform/linux/linux_criticality_prober.hpp"
-#include "devmgr/platform/linux/kmod_driver_manager.hpp"
-#include "devmgr/platform/linux/linux_system_info.hpp"
-#include "devmgr/platform/linux/dkms_status_provider.hpp"
-#ifdef DEVMGR_HAS_SDBUS
-#include "devmgr/platform/linux/dbus_privileged_channel.hpp"
-#include "devmgr/platform/linux/fwupd_update_provider.hpp"
-#endif
+#include "devmgr/pal/platform_backends.hpp"
 #include "devmgr/runtime/delayed_scheduler.hpp"
 #include "devmgr/runtime/event_bus.hpp"
 #include "devmgr/runtime/task_scheduler.hpp"
@@ -84,32 +74,25 @@ int runTuiApp(bool selfTest, const Theme& theme) {
     runtime::EventBus bus;
     runtime::TaskScheduler scheduler;
     runtime::DelayedScheduler delayed;
-    platform_linux::UdevDeviceEnumerator enumerator;
-    platform_linux::UdevHotplugMonitor monitor;
+
+    // The one place a platform enters this program. `backends` OWNS every
+    // implementation; declaring it here keeps the teardown contract identical
+    // to runGuiApp() — destroyed after the VMs, the facade and HotplugService,
+    // and before the schedulers and the bus the backends were handed.
+    pal::BackendOptions backendOptions;
+    backendOptions.eventBus = &bus;
+    auto backends = pal::PlatformBackends::create(backendOptions);
+    if (!backends) {
+        // No screen, no threads, nothing wired — fail before the alternate
+        // screen buffer is ever entered, so the message stays readable.
+        std::cerr << "devmgr-tui: cannot start: " << backends.error().message << "\n";
+        return 1;
+    }
+    const pal::BackendSet& backendSet = (*backends)->backends();
+
     app::DeviceService service(bus);
-    platform_linux::LinuxCriticalityProber prober;  // advisory guard facts
-    platform_linux::KmodDriverManager kmod;         // system defaults: /sys, real modules
-    platform_linux::LinuxSystemInfo sysinfo;
-#ifdef DEVMGR_HAS_SDBUS
-    platform_linux::DbusPrivilegedChannel channel;  // system bus → devmgrd
-    platform_linux::FwupdUpdateProvider fwupdProvider(bus);
-#endif
-    platform_linux::DkmsStatusProvider dkmsProvider;
-    // Declaration order = teardown contract: providers outlive the facade (T9
-    // param), which outlives the VMs below.
-    std::vector<pal::IUpdateProvider*> updateProviders;
-#ifdef DEVMGR_HAS_SDBUS
-    updateProviders.push_back(&fwupdProvider);
-#endif
-    updateProviders.push_back(&dkmsProvider);
-#ifdef DEVMGR_HAS_SDBUS
-    app::ApplicationFacade facade(enumerator, scheduler, bus, service, &channel, &prober, &kmod,
-                                  &sysinfo, updateProviders);
-#else
-    app::ApplicationFacade facade(enumerator, scheduler, bus, service, nullptr, &prober, &kmod,
-                                  &sysinfo, updateProviders);
-#endif
-    app::HotplugService hotplug(monitor, service, delayed);  // 250 ms default window
+    app::ApplicationFacade facade(backendSet, (*backends)->capabilities(), scheduler, bus, service);
+    app::HotplugService hotplug(backendSet.hotplug, service, delayed);  // 250 ms default window
 
     auto screen = ScreenInteractive::Fullscreen();
     FtxuiUiDispatcher dispatcher(screen);
@@ -315,6 +298,32 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         daemonSentence = notes.front().text;
         daemonBannerRole = roleForSeverity(notes.front().role);
         daemonBannerGlyph = render::Glyph::Unavailable;
+    };
+    // The TUI half of the GUI's gateOnDaemon (gui/src/main_window.cpp): every verb
+    // that reaches the system through devmgrd cannot run while devmgrd is not
+    // answering, so its key refuses HERE rather than dispatching a request that
+    // will fail deep in the privileged channel and surface a lower-level error
+    // instead of the shared sentence. Without this the two surfaces disagreed
+    // about the SAME state — the toolbar disabled the verb and named the reason,
+    // while the key still fired (task 11.4).
+    //
+    // The refusal renders the shared sentence VERBATIM, escalated by
+    // noteFor(..., blocksAttemptedVerb) exactly as the toolbar's disabled-reason
+    // is, so a key never authors its own wording for a state the banner already
+    // names (docs/DESIGN.md §5.3). A guard verdict is checked BEFORE this at
+    // every call site that has one: it is the more specific reason, and it is
+    // the one that survives the daemon coming back.
+    //
+    // Returns true when the verb was refused, in which case the key is handled.
+    // Reads only: this is what a legend entry would look like greyed out, and a
+    // legend line cannot grey one entry.
+    auto refusedByDaemon = [&] {
+        const auto blocked = facade.backendStatus().noteFor(core::BackendId::Devmgrd,
+                                                            /*blocksAttemptedVerb=*/true);
+        if (!blocked) return false;
+        bus.publish(
+            core::TaskCompletedEvent{.taskId = "guard", .ok = false, .message = blocked->text});
+        return true;
     };
     auto refreshUpdatesBanner = [&] {
         bannerText = updatesVm.banner();
@@ -693,6 +702,14 @@ int runTuiApp(bool selfTest, const Theme& theme) {
             // two A-1 dirty flags above.
             if (activeTab == 2) refreshUpdatesBanner();
             if (activeTab == 3) bannerText = snapshotsVm.banner();
+            // The daemon note is NOT tab-gated here, unlike the two above: it is
+            // the same note on every tab the daemon feeds, and this drain is
+            // where a completed refresh first reveals that the helper is not
+            // answering. Without it the note only existed from the next tab
+            // ENTRY onward, so the Devices tab a user starts on stayed silent
+            // while its verbs sat dimmed. Reads BackendStatusVM state only — no
+            // PAL query, so it is safe at drain frequency (unlike banner()).
+            refreshDaemonNote();
             return true;
         }
         if (textPrompt) {  // modal typed input
@@ -827,6 +844,7 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         }
         if (activeTab == 1) {  // ----- modules keys -----
             if (event == Event::Character('l')) {
+                if (refusedByDaemon()) return true;
                 textPrompt = PendingText{.onSubmit =
                                              [&](const std::string& name) {
                                                  prunePending();
@@ -847,6 +865,7 @@ int runTuiApp(bool selfTest, const Theme& theme) {
                                                  .message = "cannot unload: " + verdict.reason});
                     return true;
                 }
+                if (refusedByDaemon()) return true;
                 confirm = PendingConfirm{.onYes =
                                              [&, name = *name] {
                                                  prunePending();
@@ -890,6 +909,7 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         }
         if (activeTab == 3) {                      // ----- snapshots keys -----
             if (event == Event::Character('s')) {  // create manual snapshot (label prompt)
+                if (refusedByDaemon()) return true;
                 textPrompt = PendingText{.onSubmit =
                                              [&](const std::string& label) {
                                                  prunePending();
@@ -911,6 +931,9 @@ int runTuiApp(bool selfTest, const Theme& theme) {
                         .message = "cannot restore: no healthy snapshot selected"});
                     return true;
                 }
+                // The preview fetch below is itself an IPC read of the daemon's
+                // store, so the modal must not open either.
+                if (refusedByDaemon()) return true;
                 // Preview first, restore only on explicit confirm from it
                 // (snapshot-ui spec). The diff fetch is async — the modal opens
                 // immediately in its loading state and fills in when it lands.
@@ -935,6 +958,7 @@ int runTuiApp(bool selfTest, const Theme& theme) {
                                                  .message = "cannot diff: no snapshot selected"});
                     return true;
                 }
+                if (refusedByDaemon()) return true;  // the diff is the daemon's read too
                 snapshotsVm.requestPreview(*id);
                 // Remember which snapshot this diff describes: the selection
                 // can move while the pane is open, and a diff silently
@@ -957,6 +981,7 @@ int runTuiApp(bool selfTest, const Theme& theme) {
                         .message = "cannot delete: no deletable snapshot selected"});
                     return true;
                 }
+                if (refusedByDaemon()) return true;
                 confirm = PendingConfirm{.onYes =
                                              [&, a = *args] {
                                                  prunePending();
@@ -985,6 +1010,7 @@ int runTuiApp(bool selfTest, const Theme& theme) {
                     return true;
                 }
             }
+            if (refusedByDaemon()) return true;
             confirm = PendingConfirm{
                 .onYes =
                     [&, id = *id, enable] {
@@ -1004,6 +1030,7 @@ int runTuiApp(bool selfTest, const Theme& theme) {
                     .taskId = "guard", .ok = false, .message = "cannot unbind: " + verdict.reason});
                 return true;
             }
+            if (refusedByDaemon()) return true;
             confirm = PendingConfirm{.onYes =
                                          [&, id = *id] {
                                              prunePending();
@@ -1014,6 +1041,7 @@ int runTuiApp(bool selfTest, const Theme& theme) {
             return true;
         }
         if (event == Event::Character('B')) {  // surgical bind (advanced)
+            if (refusedByDaemon()) return true;
             const auto id = listVm.selectedDeviceId();
             const auto device = id ? facade.findById(*id) : std::nullopt;
             if (!device) return true;
@@ -1082,6 +1110,15 @@ int runTuiApp(bool selfTest, const Theme& theme) {
     try {
         facade.refresh().wait();
         dispatcher.drain();
+        // Startup lands on Devices WITHOUT going through switchToTab, and this
+        // initial refresh is where an unreachable helper is first discovered —
+        // so the note has to be computed here, after it. Without this the first
+        // screen a user sees claimed nothing was wrong while every mutating
+        // verb sat dimmed, and the note only appeared once they happened to
+        // visit another tab and come back. The GUI shows it from its first
+        // frame; this is what keeps the two surfaces saying the same thing at
+        // the same time.
+        refreshDaemonNote();
         statusVm.arm();
         if (auto started = hotplug.start(); !started) {
             // Degrade gracefully: without live events, 'r' refresh still works.

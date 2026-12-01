@@ -10,7 +10,11 @@ configure_file(include/devmgr/core/version.hpp.in
 
 add_library(devmgr_core
     src/models.cpp
+    src/identity.cpp
+    src/refusing_backends.cpp
     src/device_presentation.cpp
+    src/device_detail_fields.cpp
+    src/device_json.cpp
     src/backend_wording.cpp
     src/criticality.cpp
     src/snapshot_models.cpp

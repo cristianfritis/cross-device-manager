@@ -115,7 +115,7 @@ void DeviceListVM::appendRows(core::BusType bus, const std::vector<const core::D
         // Pure policy over the facts probed with the snapshot — no filesystem
         // work here. Without facts nothing is marked, matching how the advisory
         // guard degrades to "allowed".
-        rowCriticality_.emplace_back(facts_ ? core::classifyDevice(*facts_, d->sysfsPath)
+        rowCriticality_.emplace_back(facts_ ? core::classifyDevice(*facts_, d->nativeId)
                                             : core::Criticality::Ordinary);
     }
 }
@@ -158,6 +158,14 @@ std::vector<BackendNote> DeviceListVM::availabilityNotes() const {
     const auto note = facade_.backendStatus().noteFor(core::BackendId::Devmgrd);
     if (!note) return {};
     return {*note};
+}
+
+// The device list's one source is the enumerator. A platform with no enumerator
+// has no devices to show and no way to get any, so the sentence replaces the
+// list; the disabled-state overlay being unavailable is a different, lesser
+// fact that leaves the rows intact and is explained by the banner.
+std::optional<std::string> DeviceListVM::unsupportedContent() const {
+    return unsupportedViewText(core::BackendId::Devmgrd, !facade_.capabilities().deviceEnumeration);
 }
 
 std::string DeviceListVM::banner() const {

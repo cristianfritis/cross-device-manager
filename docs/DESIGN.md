@@ -282,6 +282,22 @@ derives from the same helper rather than a second ad-hoc conversion. Detail rows
 use a fixed-width label column so every value starts in the same place and no
 value abuts its colon.
 
+**Per-device detail fields come from one shared vocabulary.** Platform backends
+read wildly different property stores — udev keys on Linux, the property store
+on Windows — and none of those key names may reach a surface. `core` owns a
+closed set of detail fields, one product-facing label each and a fixed display
+order; each backend maps its native keys into that set inside its own directory.
+Surfaces render whatever fields are present, in the shared order, under the
+shared labels, and **must** author no label of their own and no platform-specific
+row. A field the backend did not supply is **absent**, not blank: an omitted row
+says "not reported", where an empty one says "reported as nothing".
+
+Two consequences worth stating outright. A native platform property name never
+appears on screen or in machine-readable output — not as a label, not as a field
+identifier. And device **status** is not one of these fields: it travels in the
+shared model's status value and is coloured by the shared role mapping, so no
+platform can introduce a second, differently-worded notion of state.
+
 ### 5.3 Toolbar and commands
 
 Order commands by frequency and consequence:
@@ -299,6 +315,24 @@ not for ordinary navigation.
 Disabled actions must explain why through a tooltip in Qt and contextual status
 text in FTXUI. Hiding an unavailable action is appropriate only when it cannot
 apply to the current object type; safety refusals remain visible and explained.
+
+**Inapplicable hides, unavailable disables.** These are two different states and
+they **must** read differently:
+
+- **Platform inapplicability** — the running platform has no such capability at
+  all, so the verb can never succeed here. The verb is **hidden**, along with
+  any separator that would be orphaned by its absence. A permanently disabled
+  control is an unkept promise: it invites a click that will never work.
+- **Runtime unavailability** — the platform has the capability but the backing
+  service is not answering right now (a stopped helper, a daemon that is not
+  running). The verb stays **visible and disabled**, and explains why, because
+  the situation is recoverable and the user may be able to fix it.
+
+The distinction lives here, once, so no surface re-derives it. Both cases also
+carry the shared unavailability sentence for their kind — `unsupported` at
+information severity, `unreachable` at warning severity — which is what tells a
+user whether they are looking at something to fix or something that is simply
+not part of this platform.
 
 An ellipsis is used only when a command opens a dialog or prompt requiring more
 input: `Load module...`, `Bind driver...`. Immediate commands do not use one.
@@ -584,18 +618,56 @@ TUI changes should render components to fixed FTXUI screens and verify:
 Prefer structural assertions and small text/layout snapshots over brittle
 full-window pixel comparisons tied to one desktop style.
 
-### 12.2 Manual matrix
+### 12.2 Running-application checks
 
-Before calling a visual change complete, inspect:
+The checks in 12.1 render a view in isolation. They cannot see a legend that is
+cut off by a real terminal, a note that one surface shows and the other omits,
+or a control that is present in the widget tree but not on screen — the class of
+defect the 2026-07-27 matrix found by hand. The design-verification harness
+(`test/design/`, run by `docker compose -f test/docker-compose.yml run --rm
+design`) covers that gap by driving the built `devmgr-gui` and `devmgr-tui`.
 
-- GUI: light, dark, and a high-contrast palette.
-- GUI: 100%, 125%, and 200% display scale.
-- GUI: `1024x640` and `800x520` windows.
-- TUI: true color, 256 color, and monochrome where available.
-- TUI: `120x32`, `100x28`, and `80x24` terminals.
-- Both: keyboard-only Devices and Modules workflows.
-- Both: long device names, long paths, no selection, no matches, daemon down,
-  guard refusal, delayed signature lookup, and operation failure.
+It sweeps every view at every size in 12.1 and 12.3, in a degraded and a healthy
+backend posture, and asserts:
+
+- Cross-surface parity on rendered text: a sentence or verb one surface shows
+  and the other omits fails.
+- Every shortcut a legend advertises at the widest terminal is still advertised
+  at the narrowest. The legend gives up typography, never a shortcut.
+- Accessible names on every focusable list, tree, filter and toolbar action.
+- A verb belonging to an inactive tab is **hidden**, not merely disabled —
+  evaluated on showing state, because hidden actions remain in the
+  accessibility tree.
+- A long value elided in a list row is present in full in the detail pane.
+- Status text is identical with and without colour.
+- No primary control extends outside the window at the minimum size.
+
+Backends and devices are fixtures, not the host's: the device set is an
+`umockdev` record and the fwupd service is a double, so results are the same on
+every machine.
+
+This tier is **additive**. It does not replace 12.1, and it does not replace the
+manual matrix below — a green harness run is not grounds to skip 12.3.
+
+### 12.3 Manual matrix
+
+The harness covers the mechanical rows. These remain human judgement, and a
+visual change is not complete until they are inspected:
+
+- GUI: light, dark, and a high-contrast palette. *(Not automatable: the
+  accessibility tree carries no colour, and 12.1 forbids asserting on pixels.)*
+- GUI: 100%, 125%, and 200% display scale. *(Not automated: the failure mode is
+  visual crowding, not a missing element.)*
+- TUI: true color and 256 color. *(Monochrome is automated in 12.2.)*
+- Both: keyboard-only Devices and Modules workflows. *(The harness drives by
+  accessibility action, not key events, so it does not exercise a keyboard
+  path.)*
+- Both: no matches, guard refusal, delayed signature lookup, and operation
+  failure. *(No posture drives these yet.)*
+
+Automated in 12.2, and no longer requiring a manual pass: `1024x640` and
+`800x520` windows; the `120x32`, `100x28` and `80x24` terminals; monochrome
+rendering; long device names and long paths; no selection; and daemon down.
 
 The Impeccable browser detector and live mode are not validation for this
 project: they inspect web markup and CSS, not C++ Qt Widgets or FTXUI output.
