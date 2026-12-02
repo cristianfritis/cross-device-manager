@@ -12,18 +12,25 @@ namespace devmgr::daemon {
 
 // /var/lib/devmgrd/state.json owner (spec §5.2). Only non-default state is
 // stored; enable deletes the entry. Atomic writes (tmp+fsync+rename); invalid
-// or unreadable files are never quarantined and fail load() with Io so the
-// daemon refuses to start until fixed. Thread-safe (internal mutex) — callers
-// still serialize ACTIONS via the apply mutex; this lock only guards the entry
-// list + file.
+// or unreadable files are never quarantined and fail load() with Io, putting
+// the store into degraded state-store mode so writes are refused and state.json
+// stays untouched until repaired. Thread-safe (internal mutex) — callers still
+// serialize ACTIONS via the apply mutex; this lock only guards the entry list +
+// file.
 class StateStore {
    public:
     explicit StateStore(std::string dirPath);
 
-    // Absent state.json -> empty store, success. Any other failure (unreadable,
-    // oversized, invalid JSON, wrong shape, unknown version, bad entry) leaves
-    // the file untouched and entries empty, returning Io.
+    // Absent state.json -> empty store, healthy, success. Any other failure
+    // (unreadable, oversized, invalid JSON, wrong shape, unknown version, bad
+    // entry) leaves the file untouched, clears entries, marks the store
+    // degraded with the load error, and returns Io.
     core::Result<void> load();
+
+    bool isDegraded() const;
+    std::optional<std::string> loadError() const;
+    // Formatted Io refusal naming the load failure and restart instruction.
+    core::Error degradedError() const;
 
     // Mutators serialize and write a copy to disk before updating memory,
     // returning WriteOutcome. NotWritten leaves memory unchanged (an unknown key
@@ -44,6 +51,7 @@ class StateStore {
     WriteOutcome commit(std::vector<core::DisabledDeviceEntry> next);  // callers hold mutex_
     std::string dir_;
     std::vector<core::DisabledDeviceEntry> entries_;
+    std::optional<std::string> degradedReason_;
     mutable std::mutex mutex_;
 };
 

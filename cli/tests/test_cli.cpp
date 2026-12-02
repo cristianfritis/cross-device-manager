@@ -390,7 +390,9 @@ INSTANTIATE_TEST_SUITE_P(
         std::string{"device disabled and recorded, but state.json durability is not confirmed "
                     "(fsync directory /var/lib/devmgrd: Input/output error)"},
         std::string{"device enabled and its record removed, but state.json durability is not "
-                    "confirmed (fsync directory /var/lib/devmgrd: Input/output error)"}));
+                    "confirmed (fsync directory /var/lib/devmgrd: Input/output error)"},
+        std::string{"state.json could not be loaded (cannot load /var/lib/devmgrd/state.json: "
+                    "invalid JSON); repair or restore the file and restart devmgrd"}));
 
 // The remaining domain codes keep their own exit code, independent of message.
 TEST(CliErrors, UnsupportedApiMapsToExitFive) {

@@ -265,17 +265,21 @@ class ApplicationFacade {
     std::atomic<bool> installActive_{false};  // serialization gate (spec §5.4)
 
     // Records what an unprivileged channel READ just proved about devmgrd's
-    // reachability, and feeds backendStatus_. Reads only: a mutation that fails
-    // may have been refused by a daemon that answered perfectly well (polkit
-    // denial, guard refusal), and reporting that as "service unavailable" would
-    // be a confident falsehood. Mutations therefore only ever clear the note, on
-    // success — evidence of reachability, never evidence against it.
-    void observeDaemonRead(const std::optional<core::Error>& error);
-    void observeDaemonReachable();  // any successful channel call
+    // reachability and state-store health, and feeds backendStatus_.
+    // `fromDisabledList` distinguishes listDisabledDevices() (which observes
+    // state.json health as well as transport reachability) from snapshotList()
+    // (which stays readable while state.json is degraded, so its success clears
+    // transport unreachability without clearing a standing state-store
+    // degradation — preventing banner and verb-gate flapping, finding B13).
+    // Mutations only ever clear on success — a failed mutation (polkit denial,
+    // guard refusal) is never evidence that the daemon is unavailable.
+    void observeDaemonRead(const std::optional<core::Error>& error, bool fromDisabledList);
+    void observeDaemonReachable();  // any successful mutating channel call
 
-    mutable std::mutex snapshotsMutex_;  // guards snapshots_, diff_, lastRestore_, daemonError_
+    mutable std::mutex snapshotsMutex_;  // guards snapshots_, diff_, lastRestore_, daemon errors
     std::vector<core::SnapshotMeta> snapshots_;
-    std::optional<core::Error> daemonError_;
+    std::optional<core::Error> daemonUnreachableError_;
+    std::optional<core::Error> daemonDegradedError_;
     mutable BackendStatusVM backendStatus_;
     std::optional<core::SnapshotDiff> diff_;
     std::optional<core::RestoreOutcome> lastRestore_;

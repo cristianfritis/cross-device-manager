@@ -36,14 +36,17 @@ enum class BackendId { Devmgrd, Fwupd, Dkms, Snapshots };
 // that backend. Nothing the user installs, starts or retries changes it, which
 // is why its sentences promise nothing and why noteRole() pins it to
 // information permanently.
-enum class UnavailabilityKind { Absent, Unreachable, NotPermitted, Unsupported };
+// Degraded means the backend answered, but its own persistent store failed to
+// load (for example, an unreadable or invalid state.json on devmgrd), so
+// mutations are blocked while read-only inspection remains available.
+enum class UnavailabilityKind { Absent, Unreachable, NotPermitted, Unsupported, Degraded };
 
 // Enumerable for the total-mapping tests (and any future exhaustive render).
 inline constexpr std::array<BackendId, 4> kAllBackends{BackendId::Devmgrd, BackendId::Fwupd,
                                                        BackendId::Dkms, BackendId::Snapshots};
-inline constexpr std::array<UnavailabilityKind, 4> kAllUnavailabilityKinds{
+inline constexpr std::array<UnavailabilityKind, 5> kAllUnavailabilityKinds{
     UnavailabilityKind::Absent, UnavailabilityKind::Unreachable, UnavailabilityKind::NotPermitted,
-    UnavailabilityKind::Unsupported};
+    UnavailabilityKind::Unsupported, UnavailabilityKind::Degraded};
 
 // NotFound -> absent, Io -> unreachable, Permission -> not permitted,
 // Unsupported -> unsupported (backend-availability spec). Every other code
@@ -61,6 +64,13 @@ std::string_view backendName(BackendId backend);
 // yields a calm generic sentence naming the backend, never an empty string and
 // never a substituted diagnostic.
 std::string unavailabilityText(BackendId backend, UnavailabilityKind kind);
+
+// True when an error from the privileged channel means devmgrd could not be
+// reached or activated (transport/bus/systemd failure), as opposed to a running
+// daemon that answered and failed the operation (such as a degraded state
+// store). Shared by cli/ (exit 4 vs exit 5) and app/ (Unreachable vs Degraded)
+// so neither surface drifts on the boundary.
+bool isDaemonUnreachableError(const Error& error);
 
 // Update-provider id (core::UpdateProviderState::providerId) to backend
 // identity. Lives beside the table so a new provider is a row here, never a

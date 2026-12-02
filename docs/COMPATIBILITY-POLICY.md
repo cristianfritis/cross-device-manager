@@ -140,6 +140,17 @@ exit code 4 (unreachable). Those are transport names owned by systemd/D-Bus, not
 part of the `ApiVersion` contract, but they follow the same discipline: match on
 the stable error *name*, never on message text.
 
+### Compatibility ruling: `ListDisabledDevices` in degraded state-store mode
+
+When `devmgrd` enters degraded state-store mode because `/var/lib/devmgrd/state.json`
+failed to load at startup, `ListDisabledDevices` returns `org.devmgr.Error.Io`
+(naming the load failure and restart instruction) rather than an empty list.
+`ApiVersion` remains `4` and the wire signature `() -> aa{sv}` is unchanged.
+Returning `[]` would falsely claim zero devices are disabled; returning the
+existing `Io` error is the deliberate compatibility ruling (finding M16) so both
+current and older clients see a failure instead of silent state loss, while
+current clients classify it as `devmgrd` degraded rather than unreachable.
+
 ---
 
 ## 2. Snapshot `formatVersion` — migration policy

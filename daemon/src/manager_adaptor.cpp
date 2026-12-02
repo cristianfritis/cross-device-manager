@@ -68,7 +68,7 @@ ManagerAdaptor::ManagerAdaptor(sdbus::IConnection& connection, RequestProcessor&
                 .withOutputParamNames("entries")
                 .implementedAs([this] {
                     std::vector<std::map<std::string, sdbus::Variant>> out;
-                    for (const auto& e : processor_.listDisabledDevices()) {
+                    for (const auto& e : valueOrThrow(processor_.listDisabledDevices())) {
                         out.push_back({{"bus", sdbus::Variant(e.key.bus)},
                                        {"vendor_id", sdbus::Variant(e.key.vendorId)},
                                        {"product_id", sdbus::Variant(e.key.productId)},

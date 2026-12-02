@@ -50,6 +50,10 @@ EnforcementService::EnforcementService(pal::IDeviceEnumerator& enumerator,
 
 void EnforcementService::sweep() {
     try {
+        if (store_.isDegraded()) {
+            spdlog::warn("enforcement sweep skipped: {}", store_.degradedError().message);
+            return;
+        }
         auto enumerated = enumerator_.enumerate();
         if (!enumerated) {
             spdlog::warn("enforcement sweep: enumeration failed: {}", enumerated.error().message);
@@ -85,6 +89,7 @@ void EnforcementService::sweep() {
 
 void EnforcementService::onHotplug(const pal::HotplugEvent& event) {
     try {
+        if (store_.isDegraded()) return;
         if (event.action == pal::HotplugEvent::Action::Removed) return;
         const auto entry = store_.findFor(event.device);
         if (!entry) return;
@@ -102,6 +107,7 @@ void EnforcementService::maybeReapply(const core::DeviceKey& key, const core::De
     // -> store writes: closing B10 and keeping every StateStore mutation
     // serialized under applyMutex_.
     const std::scoped_lock lock(applyMutex_);
+    if (store_.isDegraded()) return;
     auto facts = prober_.probe();
     if (!facts) {
         spdlog::warn("enforcement: prober failed for {}: {}", device.nativeId,

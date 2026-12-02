@@ -75,6 +75,8 @@ TEST(BackendParity, SurfaceFixtureMatchesTheCoreTable) {
         EXPECT_EQ(core::unavailabilityText(c.backend, c.kind), c.sentence);
         EXPECT_EQ(core::kindFor(c.code), c.kind);
     }
+    EXPECT_EQ(core::unavailabilityText(BackendId::Devmgrd, UnavailabilityKind::Degraded),
+              tests::kDevmgrdDegradedSentence);
 }
 
 // Link 2: what the accessor hands a surface is that same string — no VM-level

@@ -10,6 +10,7 @@
 #include <ostream>
 #include <string_view>
 
+#include "devmgr/core/backend_wording.hpp"
 #include "devmgr/core/device_detail_fields.hpp"
 #include "devmgr/core/device_json.hpp"
 #include "devmgr/core/device_presentation.hpp"
@@ -23,41 +24,11 @@
 namespace devmgr::cli {
 namespace {
 
-// Markers (all lowercase) that identify a "daemon/helper is unreachable or
-// could not be activated" failure — CLI exit 4 (kUnreachable) — as opposed to a
-// reached daemon that failed the op (exit 5, kFailed). coreErrorFor()
-// (platform/linux dbus_contract.hpp) prefers stable D-Bus/systemd error *names*,
-// mapping the unreachable ones to Busy; this list is the message-text fallback
-// for the cases that only reach us as a string (a name embedded in the message,
-// or a transport error). Matched as a case-insensitive substring — never exact
-// byte equality — so wording or capitalization drift does not misclassify.
-constexpr std::array<std::string_view, 18> kUnreachableMarkers = {
-    // Stable D-Bus / systemd error names (may arrive embedded in the message,
-    // e.g. "org.freedesktop.systemd1.UnitMasked: Unit ... is masked.").
-    "systemd1.unitmasked", "systemd1.nosuchunit", "systemd1.unitinactive",
-    "dbus.error.serviceunknown", "dbus.error.namehasnoowner", "dbus.error.noreply",
-    "dbus.error.spawn.",  // Spawn.ExecFailed / ServiceNotValid / FileNotFound
-    "dbus.error.noserver", "dbus.error.disconnected",
-    // Human-readable phrases the same failures surface as.
-    "helper devmgrd is not available", "is masked", "devmgrd.service not found",
-    "activation via systemd failed", "failed to activate service",
-    "was not provided by any .service files", "disconnected from message bus without replying",
-    "failed to connect to socket", "could not connect to bus"};
-
 // True when the Error means the daemon/helper is unreachable or could not be
-// activated (exit 4), not a reached daemon that failed the op (exit 5). Prefers
-// the stable transport signal (Busy = no-reply/timeout, set by coreErrorFor);
-// for Io it scans the message case-insensitively against kUnreachableMarkers.
-// Any other code has its own exit code and is not this function's concern.
+// activated (exit 4), not a reached daemon that failed the op (exit 5). Shared
+// with app/ in core::isDaemonUnreachableError so CLI and UI agree.
 bool isDaemonUnavailableError(const core::Error& e) {
-    if (e.code == core::Error::Code::Busy) return true;  // no-reply/timeout: not answering
-    if (e.code != core::Error::Code::Io) return false;
-    std::string lower = e.message;
-    std::ranges::transform(lower, lower.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return std::ranges::any_of(kUnreachableMarkers, [&](std::string_view marker) {
-        return lower.find(marker) != std::string::npos;
-    });
+    return core::isDaemonUnreachableError(e);
 }
 
 // The inventory verbs are listed separately because they are a different

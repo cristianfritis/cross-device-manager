@@ -50,6 +50,8 @@ std::string lowered(std::string_view text) {
 TEST(BackendWording, TableSentencesAreByteFrozen) {
     EXPECT_EQ(unavailabilityText(BackendId::Devmgrd, UnavailabilityKind::Unreachable),
               "Device service unavailable — showing read-only system state.");
+    EXPECT_EQ(unavailabilityText(BackendId::Devmgrd, UnavailabilityKind::Degraded),
+              "Device service state store degraded — repair state.json and restart.");
     EXPECT_EQ(unavailabilityText(BackendId::Fwupd, UnavailabilityKind::Unreachable),
               "Firmware updates unavailable — the fwupd service is not responding.");
     EXPECT_EQ(unavailabilityText(BackendId::Dkms, UnavailabilityKind::Absent),
@@ -156,4 +158,19 @@ TEST(BackendWording, AbsentAndUnsupportedReadDifferently) {
     EXPECT_NE(
         lowered(unavailabilityText(BackendId::Dkms, UnavailabilityKind::Absent)).find("install"),
         std::string::npos);
+}
+
+TEST(BackendWording, IsDaemonUnreachableDistinguishesTransportFromDaemonStoreError) {
+    EXPECT_TRUE(
+        devmgr::core::isDaemonUnreachableError(Error{Error::Code::Busy, "helper timed out"}));
+    EXPECT_TRUE(devmgr::core::isDaemonUnreachableError(
+        Error{Error::Code::Io, "helper devmgrd is not available"}));
+    EXPECT_TRUE(devmgr::core::isDaemonUnreachableError(
+        Error{Error::Code::Io, "org.freedesktop.DBus.Error.ServiceUnknown: no owner"}));
+    EXPECT_FALSE(devmgr::core::isDaemonUnreachableError(
+        Error{Error::Code::Io,
+              "state.json could not be loaded (cannot load /var/lib/devmgrd/state.json: invalid "
+              "JSON); repair or restore the file and restart devmgrd"}));
+    EXPECT_FALSE(devmgr::core::isDaemonUnreachableError(
+        Error{Error::Code::Permission, "authorization denied"}));
 }

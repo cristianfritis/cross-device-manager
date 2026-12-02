@@ -44,7 +44,9 @@ class RequestProcessor {
                                   const std::string& driverName);
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) — CallerId aliases std::string
     core::Result<void> unbindDriver(const CallerId& caller, const std::string& sysfsPath);
-    std::vector<core::DisabledDeviceEntry> listDisabledDevices() const;  // read-only, no auth
+    // Read-only, no auth. Fails with Io while StateStore is degraded rather
+    // than returning a false empty list.
+    core::Result<std::vector<core::DisabledDeviceEntry>> listDisabledDevices() const;
 
     // ApiVersion 3 snapshot verbs. List is unprivileged (metadata only); the
     // three mutating verbs require org.devmgr.manage-snapshots.
@@ -67,6 +69,7 @@ class RequestProcessor {
 
    private:
     core::Result<std::string> canonicalContained(const std::string& sysfsPath) const;
+    core::Result<void> ensureStateHealthy() const;
     core::Result<void> authorize(const CallerId& caller, const char* action);
     core::Result<void> guardModuleUnload(const std::string& name);
     core::Result<void> applyDisable(const std::string& canonical);

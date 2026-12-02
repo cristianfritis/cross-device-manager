@@ -615,3 +615,24 @@ TEST_F(SnapshotsVmTest, RecoveredDaemonClearsTheNote) {
 
     EXPECT_TRUE(vm.availabilityNotes().empty());
 }
+
+TEST_F(SnapshotsVmTest, DegradedStateStoreShowsSnapshotsBesideDegradedSentenceWithoutFlapping) {
+    channel_.disabledEntries = core::makeError(
+        core::Error::Code::Io,
+        "state.json could not be loaded (cannot load /var/lib/devmgrd/state.json: invalid JSON); "
+        "repair or restore the file and restart devmgrd");
+    channel_.snapshotMetas = std::vector<core::SnapshotMeta>{autoMeta()};
+    facade_.refresh().get();
+    facade_.refreshSnapshots().get();
+
+    app::SnapshotsVM vm(facade_, bus_, dispatcher_);
+    vm.rebuild();
+
+    ASSERT_EQ(vm.availabilityNotes().size(), 1U);
+    EXPECT_EQ(vm.availabilityNotes()[0].kind, core::UnavailabilityKind::Degraded);
+    EXPECT_EQ(vm.rowsRef().size(), 1U);
+    const auto banner = vm.banner();
+    EXPECT_NE(banner.find(tests::kDevmgrdDegradedSentence), std::string::npos);
+    EXPECT_NE(banner.find("1 snapshots"), std::string::npos);
+    EXPECT_EQ(banner.find("/var/lib/devmgrd"), std::string::npos);
+}

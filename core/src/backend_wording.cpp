@@ -1,6 +1,39 @@
 #include "devmgr/core/backend_wording.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <string>
+#include <string_view>
+
 namespace devmgr::core {
+namespace {
+
+// Markers (all lowercase) identifying a transport/activation failure where
+// devmgrd could not be reached — as opposed to a reached daemon that answered
+// with an operational or degraded-store error. Matched as case-insensitive
+// substrings so wording or capitalization drift does not misclassify.
+constexpr std::array<std::string_view, 18> kDaemonUnreachableMarkers = {
+    "systemd1.unitmasked",
+    "systemd1.nosuchunit",
+    "systemd1.unitinactive",
+    "dbus.error.serviceunknown",
+    "dbus.error.namehasnoowner",
+    "dbus.error.noreply",
+    "dbus.error.spawn.",
+    "dbus.error.noserver",
+    "dbus.error.disconnected",
+    "helper devmgrd is not available",
+    "is masked",
+    "devmgrd.service not found",
+    "activation via systemd failed",
+    "failed to activate service",
+    "was not provided by any .service files",
+    "disconnected from message bus without replying",
+    "failed to connect to socket",
+    "could not connect to bus"};
+
+}  // namespace
 
 UnavailabilityKind kindFor(Error::Code code) {
     switch (code) {
@@ -48,6 +81,8 @@ std::string unavailabilityText(BackendId backend, UnavailabilityKind kind) {
         case BackendId::Devmgrd:
             if (kind == UnavailabilityKind::Unreachable)
                 return "Device service unavailable — showing read-only system state.";
+            if (kind == UnavailabilityKind::Degraded)
+                return "Device service state store degraded — repair state.json and restart.";
             if (kind == UnavailabilityKind::Unsupported)
                 return "Device management is not available on this platform — showing read-only "
                        "system state.";
@@ -74,6 +109,17 @@ std::string unavailabilityText(BackendId backend, UnavailabilityKind kind) {
     // to a calm sentence rather than to an empty region — and adding a specific
     // sentence for it is a row in this table, never a branch in a frontend.
     return std::string(backendName(backend)) + " unavailable — this cannot be read right now.";
+}
+
+bool isDaemonUnreachableError(const Error& error) {
+    if (error.code == Error::Code::Busy) return true;
+    if (error.code != Error::Code::Io) return false;
+    std::string lower = error.message;
+    std::ranges::transform(lower, lower.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return std::ranges::any_of(kDaemonUnreachableMarkers, [&](std::string_view marker) {
+        return lower.find(marker) != std::string::npos;
+    });
 }
 
 std::optional<BackendId> backendForProvider(std::string_view providerId) {

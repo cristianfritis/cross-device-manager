@@ -272,3 +272,34 @@ TEST_F(StateStoreTest, FindForMatchesBySerialTupleOrLastPath) {
     d.nativeId = "/sys/devices/pci0000:00/usb2/2-1";  // lastSysfsPath fallback
     EXPECT_TRUE(store.findFor(d).has_value());
 }
+
+TEST_F(StateStoreTest, FailedLoadEntersDegradedModeAndBlocksAllMutators) {
+    const fs::path file = dir_ / "state.json";
+    writeStateFile("{\"corrupt");
+
+    StateStore store(dir());
+    auto loaded = store.load();
+    ASSERT_FALSE(loaded.has_value());
+    EXPECT_TRUE(store.isDegraded());
+    ASSERT_TRUE(store.loadError().has_value());
+    EXPECT_NE(store.degradedError().message.find("state.json could not be loaded"),
+              std::string::npos);
+    EXPECT_NE(store.degradedError().message.find("restart devmgrd"), std::string::npos);
+
+    const auto e = entry("AB12", "2-1");
+    EXPECT_EQ(store.upsert(e).kind, WriteOutcome::Kind::NotWritten);
+    EXPECT_EQ(store.upsert(e).error.code, Error::Code::Io);
+    EXPECT_EQ(store.remove(e.key).kind, WriteOutcome::Kind::NotWritten);
+    EXPECT_EQ(store.replaceAll({e}).kind, WriteOutcome::Kind::NotWritten);
+    EXPECT_EQ(store.setGuardSuspended(e.key, true).error.code, Error::Code::Io);
+    EXPECT_EQ(store.setLastSysfsPath(e.key, "/sys/x").error.code, Error::Code::Io);
+    EXPECT_TRUE(store.entries().empty());
+    // File on disk must remain byte-for-byte untouched.
+    EXPECT_EQ(readStateFile(), "{\"corrupt");
+
+    // A later successful reload clears degraded state.
+    fs::remove(file);
+    ASSERT_TRUE(store.load().has_value());
+    EXPECT_FALSE(store.isDegraded());
+    EXPECT_FALSE(store.loadError().has_value());
+}

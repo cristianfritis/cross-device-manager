@@ -261,3 +261,20 @@ TEST_F(EnforcementServiceTest, ExceptionsFromProberAreCaughtAndLoggedAndSweepCon
     EXPECT_EQ(pal_.setEnabledCalls[0].nativeId, d2.nativeId);
     EXPECT_EQ(store_->entries().size(), 2U);
 }
+
+TEST_F(EnforcementServiceTest, DegradedStoreSkipsSweepAndHotplug) {
+    const auto d = usbDevice("/sys/devices/usb2/2-1", "AB12");
+    pal_.seedDevice(d);
+    fs::create_directories(dir_);
+    std::ofstream(dir_ / "state.json", std::ios::binary | std::ios::trunc) << "{not-json";
+    ASSERT_FALSE(store_->load().has_value());
+    ASSERT_TRUE(store_->isDegraded());
+
+    int probes = 0;
+    prober_.onProbe = [&]() { ++probes; };
+    auto svc = service();
+    svc.sweep();
+    svc.onHotplug({devmgr::pal::HotplugEvent::Action::Added, d});
+    EXPECT_EQ(probes, 0);
+    EXPECT_TRUE(pal_.setEnabledCalls.empty());
+}

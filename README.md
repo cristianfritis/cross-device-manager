@@ -322,20 +322,27 @@ a change without an undo is worse than no change.
 
 ### Troubleshooting
 
-#### `devmgrd` will not start: cannot load `state.json`
+#### `devmgrd` is in degraded state-store mode: cannot load `state.json`
 
-`devmgrd` refuses to start if `/var/lib/devmgrd/state.json` exists but cannot be
-read, exceeds 1 MiB, or fails JSON/schema validation (leaving the file in place).
+If `/var/lib/devmgrd/state.json` exists at startup but cannot be read, exceeds
+1 MiB, or fails JSON/schema validation, `devmgrd` leaves the file untouched and
+starts in **degraded state-store mode**: `SnapshotList` and stored-vs-stored
+`devmgr snapshot diff <a> <b>` remain readable, while enforcement,
+`ListDisabledDevices`, live diffs, and all mutations are refused until the file
+is fixed. GUI and TUI show `Device service state store degraded — repair
+state.json and restart.` with the verbatim path and error under **Details** (`i`
+in TUI).
 
-1. Read the logged path and reason:
+1. Read the path and reason from GUI **Details** / TUI `i` or the daemon log:
    - systemd: `journalctl -u devmgrd`
    - OpenRC: `/var/log/devmgrd.log`
 2. If the error is a permission or ownership failure, fix the owner/mode on
    `/var/lib/devmgrd/state.json` and restart `devmgrd`.
 3. If the file is invalid and you have a known-good backup (or snapshot copy),
-   restore it. Moving an invalid `state.json` aside lets `devmgrd` start, but
-   **discards every recorded device disable** (re-disabled enforcement will not
-   run for previously disabled devices).
+   restore it and restart `devmgrd`. Moving an invalid `state.json` aside lets
+   `devmgrd` return to normal mode after restart, but **discards every recorded
+   device disable** (re-disable enforcement will not run for previously disabled
+   devices).
 
 ### Authorization (snapshot verbs)
 

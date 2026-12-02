@@ -45,9 +45,9 @@ std::future<void> ApplicationFacade::refresh() {
             auto disabled = channel_->listDisabledDevices();
             if (disabled) {
                 applyDisabledOverlay(*result, *disabled);
-                observeDaemonRead(std::nullopt);
+                observeDaemonRead(std::nullopt, /*fromDisabledList=*/true);
             } else {
-                observeDaemonRead(disabled.error());
+                observeDaemonRead(disabled.error(), /*fromDisabledList=*/true);
                 bus_.publish(core::ErrorEvent{
                     .source = "disabled-overlay",
                     .message = "Could not refresh devices; showing the previous result."});
@@ -357,7 +357,7 @@ std::future<void> ApplicationFacade::refreshSnapshots() {
         }
         auto result = channel_->snapshotList();
         if (!result) {
-            observeDaemonRead(result.error());
+            observeDaemonRead(result.error(), /*fromDisabledList=*/false);
             bus_.publish(
                 core::ErrorEvent{.source = "snapshot-list", .message = result.error().message});
             // The list stays intact, mirroring refresh() — but the refreshed
@@ -371,7 +371,7 @@ std::future<void> ApplicationFacade::refreshSnapshots() {
             std::scoped_lock lock(snapshotsMutex_);
             snapshots_ = std::move(*result);
         }
-        observeDaemonRead(std::nullopt);
+        observeDaemonRead(std::nullopt, /*fromDisabledList=*/false);
         bus_.publish(core::SnapshotsRefreshedEvent{});
     });
 }
@@ -383,25 +383,52 @@ std::vector<core::SnapshotMeta> ApplicationFacade::snapshots() const {
 
 std::optional<core::Error> ApplicationFacade::daemonAvailability() const {
     std::scoped_lock lock(snapshotsMutex_);
-    return daemonError_;
+    if (daemonUnreachableError_) return daemonUnreachableError_;
+    return daemonDegradedError_;
 }
 
-void ApplicationFacade::observeDaemonRead(const std::optional<core::Error>& error) {
+void ApplicationFacade::observeDaemonRead(const std::optional<core::Error>& error,
+                                          bool fromDisabledList) {
+    std::optional<core::Error> degradedToKeep;
+    bool reportDegraded = false;
     {
         std::scoped_lock lock(snapshotsMutex_);
-        daemonError_ = error;
+        if (!error) {
+            daemonUnreachableError_.reset();
+            if (fromDisabledList) daemonDegradedError_.reset();
+            degradedToKeep = daemonDegradedError_;
+        } else if (fromDisabledList && error->code == core::Error::Code::Io &&
+                   !core::isDaemonUnreachableError(*error)) {
+            daemonUnreachableError_.reset();
+            daemonDegradedError_ = error;
+            reportDegraded = true;
+        } else {
+            daemonUnreachableError_ = error;
+            if (core::isDaemonUnreachableError(*error)) daemonDegradedError_.reset();
+        }
     }
-    // The single write point for devmgrd's availability: BackendStatusVM logs
-    // the raw diagnostic once per transition, so every view watching the note
-    // costs zero extra log lines.
-    backendStatus_.observe(core::BackendId::Devmgrd, error);
+    // Single write point for devmgrd's availability: BackendStatusVM logs the
+    // raw diagnostic once per transition, so every view watching the note costs
+    // zero extra log lines.
+    if (!error) {
+        if (degradedToKeep) {
+            backendStatus_.observe(core::BackendId::Devmgrd, core::UnavailabilityKind::Degraded,
+                                   degradedToKeep->message);
+        } else {
+            backendStatus_.observe(core::BackendId::Devmgrd, std::nullopt);
+        }
+    } else if (reportDegraded) {
+        backendStatus_.observe(core::BackendId::Devmgrd, core::UnavailabilityKind::Degraded,
+                               error->message);
+    } else {
+        backendStatus_.observe(core::BackendId::Devmgrd, error);
+    }
 }
 
 void ApplicationFacade::observeDaemonReachable() {
-    // A call that succeeded is proof the daemon answered, whatever it answered.
-    // Only ever clears — see the header note on why a failed MUTATION is not
-    // proof of the opposite.
-    if (daemonAvailability()) observeDaemonRead(std::nullopt);
+    // A mutating call that succeeded proves the daemon answered and its state
+    // store is healthy (degraded mode refuses all mutations).
+    if (daemonAvailability()) observeDaemonRead(std::nullopt, /*fromDisabledList=*/true);
 }
 
 std::future<void> ApplicationFacade::refreshSnapshotDiff(std::string baseId, std::string targetId) {

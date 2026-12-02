@@ -94,6 +94,11 @@ core::Result<std::string> RequestProcessor::canonicalContained(const std::string
     return canonical.string();
 }
 
+core::Result<void> RequestProcessor::ensureStateHealthy() const {
+    if (store_.isDegraded()) return tl::unexpected(store_.degradedError());
+    return {};
+}
+
 core::Result<void> RequestProcessor::authorize(const CallerId& caller, const char* action) {
     auto authorized = authority_.checkAuthorized(caller, action);
     if (!authorized) return tl::unexpected(authorized.error());
@@ -196,6 +201,7 @@ core::Result<void> RequestProcessor::setDeviceEnabled(const CallerId& caller,
     if (auto v = validation::sysfsPath(sysfsPath); !v) return v;
     auto canonical = canonicalContained(sysfsPath);
     if (!canonical) return tl::unexpected(canonical.error());
+    if (auto ok = ensureStateHealthy(); !ok) return ok;
 
     if (!enabled) {
         auto facts = prober_.probe();
@@ -206,6 +212,7 @@ core::Result<void> RequestProcessor::setDeviceEnabled(const CallerId& caller,
     if (auto auth = authorize(caller, kActionSetDeviceEnabled); !auth) return auth;
 
     const std::scoped_lock lock(applyMutex_);
+    if (auto ok = ensureStateHealthy(); !ok) return ok;
     if (auto snap = snapshotBefore("SetDeviceEnabled", *canonical); !snap) return snap;
     return enabled ? applyEnable(*canonical) : applyDisable(*canonical);
 }
@@ -214,8 +221,10 @@ core::Result<void> RequestProcessor::setDeviceEnabled(const CallerId& caller,
 core::Result<void> RequestProcessor::loadModule(const CallerId& caller, const std::string& name) {
     if (auto v = validation::caller(caller); !v) return v;
     if (auto v = validation::name(name, "module"); !v) return v;
+    if (auto ok = ensureStateHealthy(); !ok) return ok;
     if (auto auth = authorize(caller, kActionManageModules); !auth) return auth;
     const std::scoped_lock lock(applyMutex_);
+    if (auto ok = ensureStateHealthy(); !ok) return ok;
     if (auto snap = snapshotBefore("LoadModule", name); !snap) return snap;
     return drivers_.loadModule(name);
 }
@@ -247,9 +256,11 @@ core::Result<void> RequestProcessor::guardModuleUnload(const std::string& name) 
 core::Result<void> RequestProcessor::unloadModule(const CallerId& caller, const std::string& name) {
     if (auto v = validation::caller(caller); !v) return v;
     if (auto v = validation::name(name, "module"); !v) return v;
+    if (auto ok = ensureStateHealthy(); !ok) return ok;
     if (auto guarded = guardModuleUnload(name); !guarded) return guarded;
     if (auto auth = authorize(caller, kActionManageModules); !auth) return auth;
     const std::scoped_lock lock(applyMutex_);
+    if (auto ok = ensureStateHealthy(); !ok) return ok;
     if (auto snap = snapshotBefore("UnloadModule", name); !snap) return snap;
     return drivers_.unloadModule(name);
 }
@@ -263,8 +274,10 @@ core::Result<void> RequestProcessor::bindDriver(const CallerId& caller,
     if (auto v = validation::name(driverName, "driver"); !v) return v;
     auto canonical = canonicalContained(sysfsPath);
     if (!canonical) return tl::unexpected(canonical.error());
+    if (auto ok = ensureStateHealthy(); !ok) return ok;
     if (auto auth = authorize(caller, kActionManageDrivers); !auth) return auth;
     const std::scoped_lock lock(applyMutex_);
+    if (auto ok = ensureStateHealthy(); !ok) return ok;
     if (auto snap = snapshotBefore("BindDriver", *canonical); !snap) return snap;
     return controller_.bindDriver(*canonical, driverName);  // surgical: no store
 }
@@ -276,17 +289,20 @@ core::Result<void> RequestProcessor::unbindDriver(const CallerId& caller,
     if (auto v = validation::sysfsPath(sysfsPath); !v) return v;
     auto canonical = canonicalContained(sysfsPath);
     if (!canonical) return tl::unexpected(canonical.error());
+    if (auto ok = ensureStateHealthy(); !ok) return ok;
     auto facts = prober_.probe();  // unbind ≡ disable risk (spec §6.1)
     if (!facts) return tl::unexpected(facts.error());
     const auto verdict = services::evaluateDisable(*facts, *canonical);
     if (!verdict.allowed) return core::makeError(core::Error::Code::Conflict, verdict.reason);
     if (auto auth = authorize(caller, kActionManageDrivers); !auth) return auth;
     const std::scoped_lock lock(applyMutex_);
+    if (auto ok = ensureStateHealthy(); !ok) return ok;
     if (auto snap = snapshotBefore("UnbindDriver", *canonical); !snap) return snap;
     return controller_.unbindDriver(*canonical);  // surgical: no store
 }
 
-std::vector<core::DisabledDeviceEntry> RequestProcessor::listDisabledDevices() const {
+core::Result<std::vector<core::DisabledDeviceEntry>> RequestProcessor::listDisabledDevices() const {
+    if (auto ok = ensureStateHealthy(); !ok) return tl::unexpected(ok.error());
     return store_.entries();
 }
 
@@ -302,10 +318,13 @@ core::Result<core::SnapshotDiff> RequestProcessor::snapshotDiff(const std::strin
     // else must be a well-formed id.
     if (!targetId.empty())
         if (auto v = validation::snapshotId(targetId); !v) return tl::unexpected(v.error());
-    // The live capture must not interleave with a mutating verb; a stored-vs-
-    // stored diff reads only the store, which locks itself.
+    // The live capture must not interleave with a mutating verb and depends on
+    // StateStore::entries(); a stored-vs-stored diff reads only the snapshot
+    // store and remains available while state.json is degraded.
     if (targetId.empty()) {
+        if (auto ok = ensureStateHealthy(); !ok) return tl::unexpected(ok.error());
         const std::scoped_lock lock(applyMutex_);
+        if (auto ok = ensureStateHealthy(); !ok) return tl::unexpected(ok.error());
         return snapshots_.diff(baseId, targetId);
     }
     return snapshots_.diff(baseId, targetId);
@@ -316,9 +335,11 @@ core::Result<std::string> RequestProcessor::snapshotCreate(const CallerId& calle
                                                            const std::string& label) {
     if (auto v = validation::caller(caller); !v) return tl::unexpected(v.error());
     if (auto v = validation::snapshotLabel(label); !v) return tl::unexpected(v.error());
+    if (auto ok = ensureStateHealthy(); !ok) return tl::unexpected(ok.error());
     if (auto auth = authorize(caller, kActionManageSnapshots); !auth)
         return tl::unexpected(auth.error());
     const std::scoped_lock lock(applyMutex_);
+    if (auto ok = ensureStateHealthy(); !ok) return tl::unexpected(ok.error());
     return snapshots_.create(core::SnapshotTrigger::Manual,
                              core::SnapshotReason{.verb = "", .subject = label});
 }
@@ -328,9 +349,11 @@ core::Result<core::RestoreOutcome> RequestProcessor::snapshotRestore(const Calle
                                                                      const std::string& id) {
     if (auto v = validation::caller(caller); !v) return tl::unexpected(v.error());
     if (auto v = validation::snapshotId(id); !v) return tl::unexpected(v.error());
+    if (auto ok = ensureStateHealthy(); !ok) return tl::unexpected(ok.error());
     if (auto auth = authorize(caller, kActionManageSnapshots); !auth)
         return tl::unexpected(auth.error());
     const std::scoped_lock lock(applyMutex_);
+    if (auto ok = ensureStateHealthy(); !ok) return tl::unexpected(ok.error());
     return snapshots_.restore(id);
 }
 
@@ -338,8 +361,10 @@ core::Result<core::RestoreOutcome> RequestProcessor::snapshotRestore(const Calle
 core::Result<void> RequestProcessor::snapshotDelete(const CallerId& caller, const std::string& id) {
     if (auto v = validation::caller(caller); !v) return v;
     if (auto v = validation::snapshotId(id); !v) return v;
+    if (auto ok = ensureStateHealthy(); !ok) return ok;
     if (auto auth = authorize(caller, kActionManageSnapshots); !auth) return auth;
     const std::scoped_lock lock(applyMutex_);
+    if (auto ok = ensureStateHealthy(); !ok) return ok;
     return snapshots_.remove(id);
 }
 

@@ -44,6 +44,8 @@ const char* kindLabel(core::UnavailabilityKind kind) {
             return "not permitted";
         case core::UnavailabilityKind::Unsupported:
             return "unsupported";
+        case core::UnavailabilityKind::Degraded:
+            return "degraded";
     }
     return "unknown";
 }
@@ -94,6 +96,7 @@ StatusSeverity noteRole(core::UnavailabilityKind kind, bool blocksAttemptedVerb)
     switch (kind) {
         case core::UnavailabilityKind::Unreachable:
         case core::UnavailabilityKind::NotPermitted:
+        case core::UnavailabilityKind::Degraded:
             return StatusSeverity::Warning;
         case core::UnavailabilityKind::Absent:
         case core::UnavailabilityKind::Unsupported:
@@ -130,26 +133,34 @@ void BackendStatusVM::applyCapabilities(const pal::PlatformCapabilities& capabil
 }
 
 void BackendStatusVM::observe(core::BackendId backend, const std::optional<core::Error>& error) {
-    const std::size_t slot = slotOf(backend);
-    const std::lock_guard lock(mutex_);
-    if (unimplemented_.at(slot)) return;  // platform fact; nothing observed can change it
     if (!error) {
+        const std::size_t slot = slotOf(backend);
+        const std::lock_guard lock(mutex_);
+        if (unimplemented_.at(slot)) return;  // platform fact; nothing observed can change it
         entries_.at(slot).reset();
         logged_.at(slot).reset();  // a later outage is a fresh transition, so it logs again
         return;
     }
-    const core::UnavailabilityKind kind = core::kindFor(error->code);
+    observe(backend, core::kindFor(error->code), error->message);
+}
+
+void BackendStatusVM::observe(core::BackendId backend, core::UnavailabilityKind kind,
+                              std::string diagnostic) {
+    const std::size_t slot = slotOf(backend);
+    const std::lock_guard lock(mutex_);
+    if (unimplemented_.at(slot)) return;  // platform fact; nothing observed can change it
     // Bind the slot once: two separate .at() calls are two separate optionals as
     // far as the analyzer can prove, so the guarded dereference reads as
     // unchecked (bugprone-unchecked-optional-access).
     auto& logged = logged_.at(slot);
     const bool transition = !logged.has_value() || *logged != kind;
-    entries_.at(slot) = Entry{.kind = kind, .diagnostic = error->message};
+    const std::string logDetail = diagnostic;
+    entries_.at(slot) = Entry{.kind = kind, .diagnostic = std::move(diagnostic)};
     if (!transition) return;  // same state, another poll — nothing new to record
     logged = kind;
     // Logged under the lock: transitions are rare, and serialising them keeps a
     // concurrent recovery from interleaving a stale line after this one.
-    spdlog::warn("{} unavailable ({}): {}", logName(backend), kindLabel(kind), error->message);
+    spdlog::warn("{} unavailable ({}): {}", logName(backend), kindLabel(kind), logDetail);
 }
 
 std::vector<BackendNote> BackendStatusVM::notes() const {

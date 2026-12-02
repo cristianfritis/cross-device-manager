@@ -845,6 +845,47 @@ TEST(MainWindowTest, UnreachableDaemonShowsSentenceOnDevicesPage) {
         QString::fromStdString(kRawDaemonUnavailable)));
 }
 
+TEST(MainWindowTest, DegradedStateStoreShowsDegradedSentenceAcrossTabsWithoutFlapping) {
+    Fixture f;
+    const std::string degradedRaw =
+        "state.json could not be loaded (cannot load /var/lib/devmgrd/state.json: invalid JSON); "
+        "repair or restore the file and restart devmgrd";
+    core::SnapshotMeta meta;
+    meta.id = std::string(64, 'a');
+    meta.createdAtUtc = 1700000000;
+    meta.trigger = core::SnapshotTrigger::Auto;
+    meta.reason = {.verb = "SetDeviceEnabled", .subject = "/sys/devices/usb1/1-2"};
+    meta.health = core::SnapshotHealth::Ok;
+    f.channel.disabledEntries = core::makeError(core::Error::Code::Io, degradedRaw);
+    f.channel.snapshotMetas = std::vector<core::SnapshotMeta>{meta};
+    f.facade.refresh().wait();
+    f.facade.refreshSnapshots().wait();
+
+    auto window = f.makeWindow();
+    window.show();
+
+    window.tabs()->setCurrentIndex(0);
+    const QString devBanner = window.devicesBannerLabel()->text();
+    EXPECT_TRUE(devBanner.contains(QString::fromUtf8(tests::kDevmgrdDegradedSentence)));
+    EXPECT_FALSE(devBanner.contains(QString::fromUtf8(tests::kDevmgrdUnreachableSentence)));
+    EXPECT_FALSE(devBanner.contains(QStringLiteral("/var/lib/devmgrd")));
+
+    ASSERT_TRUE(window.devicesDetailsButton()->isVisible());
+    window.devicesDetailsButton()->setFocus(Qt::TabFocusReason);
+    QTest::keyClick(window.devicesDetailsButton(), Qt::Key_Space);
+    EXPECT_TRUE(window.devicesDiagnosticLabel()->isVisible());
+    EXPECT_TRUE(
+        window.devicesDiagnosticLabel()->text().contains(QString::fromStdString(degradedRaw)));
+
+    // Snapshots tab still displays the stored snapshot AND keeps the degraded banner.
+    window.tabs()->setCurrentIndex(3);
+    const QString snapBanner = window.snapshotsBannerLabel()->text();
+    EXPECT_TRUE(snapBanner.contains(QString::fromUtf8(tests::kDevmgrdDegradedSentence)));
+    EXPECT_FALSE(window.restoreSnapshotAction()->isEnabled());
+    EXPECT_TRUE(window.restoreSnapshotAction()->toolTip().contains(
+        QString::fromUtf8(tests::kDevmgrdDegradedSentence)));
+}
+
 TEST(MainWindowTest, UnreachableDaemonShowsSentenceOnModulesPage) {
     Fixture f;
     f.channel.disabledEntries = core::makeError(core::Error::Code::Io, kRawDaemonUnavailable);

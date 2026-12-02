@@ -62,9 +62,11 @@ dependency is attached and covered by `SHA256SUMS`.
 
 ### Upgrade behavior changes
 
-- An unreadable, oversized, or invalid `/var/lib/devmgrd/state.json` now stops
-  `devmgrd` at startup (leaving the file untouched and logging the path and
-  reason) instead of quarantining it and starting with no recorded disables.
+- An unreadable, oversized, or invalid `/var/lib/devmgrd/state.json` now puts
+  `devmgrd` into degraded state-store mode (leaving the file untouched, keeping
+  snapshot listing and stored diffs readable, pausing enforcement, and refusing
+  `ListDisabledDevices`, live diffs, and all mutations until repaired and
+  restarted) instead of quarantining it and starting with no recorded disables.
 - Snapshot files that cannot be read or exceed 1 MiB are now listed as
   `unsupported` and left untouched instead of being quarantined as corrupt.
 - Snapshot format v1, `state.json` v1, and D-Bus `ApiVersion` 4 are unchanged;

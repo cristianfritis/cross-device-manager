@@ -99,9 +99,10 @@ int serve(const Options& opts) {
         daemon::StateStore store(opts.stateDir);
         if (auto loaded = store.load(); !loaded) {
             const auto statePath = std::filesystem::path(opts.stateDir) / "state.json";
-            spdlog::critical("cannot load {}: {}; devmgrd will not start until it is fixed",
-                             daemon::escapeForMessage(statePath.string()), loaded.error().message);
-            return 1;
+            spdlog::error(
+                "cannot load {}: {}; entering degraded state-store mode (file left untouched; "
+                "mutations blocked until repaired and devmgrd is restarted)",
+                daemon::escapeForMessage(statePath.string()), loaded.error().message);
         }
         auto connection =
             opts.bus == "session"
@@ -119,7 +120,10 @@ int serve(const Options& opts) {
         daemon::RequestProcessor processor(controller, prober, *authority, drivers, enumerator,
                                            store, snapshots, applyMutex, opts.sysfsRoot);
         daemon::EnforcementService enforcement(enumerator, controller, prober, store, applyMutex);
-        enforcement.sweep();  // startup re-apply (spec §5.3)
+        if (store.isDegraded())
+            spdlog::warn("startup enforcement skipped while state store is degraded");
+        else
+            enforcement.sweep();  // startup re-apply (spec §5.3)
         platform_linux::UdevHotplugMonitor monitor;
         if (auto started = monitor.start(
                 [&enforcement](const pal::HotplugEvent& e) { enforcement.onHotplug(e); });

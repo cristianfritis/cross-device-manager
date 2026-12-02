@@ -305,4 +305,31 @@ TEST(BackendAvailabilityRender, HealthyDaemonRendersNoNoteAnywhere) {
     }
 }
 
+TEST(BackendAvailabilityRender, DegradedStateStoreSentenceFitsAtEverySizeWithNoDanger) {
+    const Theme full(ColorMode::Full, false);
+    const Theme mono(ColorMode::Mono, false);
+    const std::string rawDegraded =
+        "Device service: state.json could not be loaded (cannot load /var/lib/devmgrd/state.json: "
+        "invalid JSON); repair or restore the file and restart devmgrd";
+    for (Size s : kSizes) {
+        auto v = devicesView(/*degraded=*/true, /*open=*/false, s.w);
+        v.banner = tests::kDevmgrdDegradedSentence;
+        v.diagnosticLines = {rawDegraded};
+
+        const auto screenFull = renderTo(views::renderDevicesView(v, full), s);
+        const auto screenMono = renderTo(views::renderDevicesView(v, mono), s);
+        expectRendersInFull(screenFull, tests::kDevmgrdDegradedSentence, s);
+        expectRendersInFull(screenMono, tests::kDevmgrdDegradedSentence, s);
+        expectRendersInFull(screenFull, "q=quit)", s);
+        EXPECT_FALSE(screenContains(screenFull, "/var/lib/devmgrd")) << "@" << s.w;
+        expectNoDangerAnywhere(screenFull, full);
+
+        v.showDiagnostics = true;
+        const auto opened = renderTo(views::renderDevicesView(v, full), s);
+        EXPECT_TRUE(screenContains(opened, "-- Diagnostics --")) << "@" << s.w;
+        EXPECT_TRUE(screenContains(opened, "state.json")) << "@" << s.w;
+        expectRendersInFull(opened, "q=quit)", s);
+    }
+}
+
 }  // namespace devmgr::tui

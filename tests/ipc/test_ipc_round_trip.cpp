@@ -546,56 +546,33 @@ TEST_F(IpcRoundTripTest, CliSnapshotVerbsRoundTripThroughTheBus) {
     EXPECT_NE(empty.out.find("(no snapshots)"), std::string::npos);
 }
 
-TEST_F(IpcRoundTripTest, InvalidStateJsonPreventsStartupAndNeverOwnsBusName) {
-    fs::create_directories(root_ / "state");
+TEST_F(IpcRoundTripTest, InvalidStateJsonStartsDegradedKeepsReadsAndRefusesMutations) {
+    // Seed two stored snapshots while healthy so we can exercise SnapshotList
+    // and stored-vs-stored SnapshotDiff after entering degraded mode.
+    startDaemon("allow-all");
+    std::string snapA;
+    std::string snapB;
+    {
+        DbusPrivilegedChannel channel(DbusPrivilegedChannel::Bus::Session);
+        auto createdA = channel.snapshotCreate("pre-degrade-a");
+        ASSERT_TRUE(createdA.has_value()) << createdA.error().message;
+        snapA = *createdA;
+        ASSERT_TRUE(channel.setDeviceEnabled(deviceAt(device_.string()), false).has_value());
+        auto createdB = channel.snapshotCreate("pre-degrade-b");
+        ASSERT_TRUE(createdB.has_value()) << createdB.error().message;
+        snapB = *createdB;
+    }
+    stopDaemon();
+
     const fs::path stateFile = root_ / "state/state.json";
     {
         std::ofstream out(stateFile, std::ios::binary | std::ios::trunc);
         out << "{\"garbage";
     }
 
-    const pid_t pid = ::fork();
-    ASSERT_NE(pid, -1);
-    if (pid == 0) {
-        ::execl(DEVMGRD_BIN, "devmgrd", "--bus", "session", "--sysfs-root", root_.c_str(),
-                "--mounts-path", (root_ / "mounts").c_str(), "--state-dir",
-                (root_ / "state").c_str(), "--modprobe-dir", (root_ / "modprobe.d").c_str(),
-                "--authority", "allow-all", static_cast<char*>(nullptr));
-        ::_exit(127);
-    }
-
-    int status = 0;
-    bool exited = false;
-    for (int i = 0; i < 200; ++i) {
-        const pid_t rc = ::waitpid(pid, &status, WNOHANG);
-        if (rc == pid) {
-            exited = true;
-            break;
-        }
-        ASSERT_NE(rc, -1);
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    if (!exited) {
-        ::kill(pid, SIGKILL);
-        ::waitpid(pid, &status, 0);
-        FAIL() << "devmgrd stayed running despite invalid state.json";
-    }
-    ASSERT_TRUE(WIFEXITED(status));
-    EXPECT_NE(WEXITSTATUS(status), 0);
-
-    // Confirm org.devmgr.Manager1 has no owner on the session bus.
-    FILE* pipe = ::popen(
-        "dbus-send --session --print-reply --dest=org.freedesktop.DBus "
-        "/org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner "
-        "string:org.devmgr.Manager1 2>/dev/null",
-        "r");
-    ASSERT_NE(pipe, nullptr);
-    std::string reply;
-    std::array<char, 256> buf{};
-    std::size_t n = 0;
-    while ((n = ::fread(buf.data(), 1, buf.size(), pipe)) > 0) reply.append(buf.data(), n);
-    ASSERT_EQ(::pclose(pipe), 0);
-    EXPECT_NE(reply.find("boolean false"), std::string::npos) << reply;
+    // Daemon must start, own org.devmgr.Manager1, and respond NotFound to the
+    // fixture's readiness probe (path validation runs before degraded refusal).
+    startDaemon("allow-all");
 
     // File must remain byte-identical with zero .bad-* siblings.
     EXPECT_EQ(readFile(stateFile), "{\"garbage");
@@ -603,4 +580,34 @@ TEST_F(IpcRoundTripTest, InvalidStateJsonPreventsStartupAndNeverOwnsBusName) {
         EXPECT_EQ(entry.path().filename().string().find(".bad-"), std::string::npos)
             << entry.path();
     }
+
+    DbusPrivilegedChannel channel(DbusPrivilegedChannel::Bus::Session);
+    auto disabled = channel.listDisabledDevices();
+    ASSERT_FALSE(disabled.has_value());
+    EXPECT_EQ(disabled.error().code, Error::Code::Io);
+    EXPECT_NE(disabled.error().message.find("state.json could not be loaded"), std::string::npos);
+
+    auto mut = channel.setDeviceEnabled(deviceAt(device_.string()), true);
+    ASSERT_FALSE(mut.has_value());
+    EXPECT_EQ(mut.error().code, Error::Code::Io);
+
+    auto liveDiff = channel.snapshotDiff(snapA, "");
+    ASSERT_FALSE(liveDiff.has_value());
+    EXPECT_EQ(liveDiff.error().code, Error::Code::Io);
+
+    auto list = channel.snapshotList();
+    ASSERT_TRUE(list.has_value()) << list.error().message;
+    EXPECT_GE(list->size(), 2U);
+
+    auto storedDiff = channel.snapshotDiff(snapA, snapB);
+    ASSERT_TRUE(storedDiff.has_value()) << storedDiff.error().message;
+    EXPECT_FALSE(storedDiff->identical());
+
+    // CLI maps read verbs to exit 0 and degraded refusals to exit 5 (not 4).
+    EXPECT_EQ(runCli("snapshot list").code, 0);
+    EXPECT_EQ(runCli("snapshot diff " + snapA.substr(0, 12) + " " + snapB.substr(0, 12)).code, 0);
+    EXPECT_EQ(runCli("snapshot diff " + snapA.substr(0, 12)).code, 5);
+    EXPECT_EQ(runCli("snapshot create --label blocked").code, 5);
+    EXPECT_EQ(runCli("snapshot restore " + snapA.substr(0, 12)).code, 5);
+    EXPECT_EQ(runCli("snapshot delete " + snapA.substr(0, 12)).code, 5);
 }

@@ -30,6 +30,11 @@ bool isVersionOne(const json& doc) {
     return ver.get<std::int64_t>() == static_cast<std::int64_t>(kStateFormatVersion);
 }
 
+core::Error makeDegradedError(const std::string& reason) {
+    return {core::Error::Code::Io, "state.json could not be loaded (" + reason +
+                                       "); repair or restore the file and restart devmgrd"};
+}
+
 core::Result<void> stateLoadError(const fs::path& file, const std::string& reason) {
     return core::makeError(core::Error::Code::Io,
                            "cannot load " + escapeForMessage(file.string()) + ": " + reason);
@@ -42,6 +47,11 @@ StateStore::StateStore(std::string dirPath) : dir_(std::move(dirPath)) {}
 core::Result<void> StateStore::load() {
     const std::scoped_lock<std::mutex> lock(mutex_);
     entries_.clear();
+    degradedReason_.reset();
+    auto fail = [&](core::Error err) -> core::Result<void> {
+        degradedReason_ = err.message;
+        return tl::unexpected(std::move(err));
+    };
     const fs::path file = fs::path(dir_) / "state.json";
     const auto raw = readFileBounded(file, validation::kJsonMaxBytes);
     if (raw.kind == ReadOutcome::Kind::Absent) return {};
@@ -49,31 +59,52 @@ core::Result<void> StateStore::load() {
         const std::string msg =
             raw.err != 0 ? ioFailureText("read state", file, raw.err)
                          : "read state " + escapeForMessage(file.string()) + ": " + raw.detail;
-        return tl::unexpected(core::Error{core::Error::Code::Io, msg});
+        return fail(core::Error{core::Error::Code::Io, msg});
     }
     if (raw.kind == ReadOutcome::Kind::TooLarge) {
-        return core::makeError(core::Error::Code::Io,
-                               "read state " + escapeForMessage(file.string()) + " " + raw.detail);
+        return fail(
+            core::Error{core::Error::Code::Io,
+                        "read state " + escapeForMessage(file.string()) + " " + raw.detail});
     }
 
     const json doc = json::parse(raw.bytes, nullptr, /*allow_exceptions=*/false);
-    if (doc.is_discarded()) return stateLoadError(file, "invalid JSON");
-    if (!doc.is_object()) return stateLoadError(file, "root must be a JSON object");
-    if (!isVersionOne(doc)) return stateLoadError(file, "unsupported or invalid version");
+    if (doc.is_discarded()) return fail(stateLoadError(file, "invalid JSON").error());
+    if (!doc.is_object()) return fail(stateLoadError(file, "root must be a JSON object").error());
+    if (!isVersionOne(doc))
+        return fail(stateLoadError(file, "unsupported or invalid version").error());
     if (!doc.contains("entries") || !doc["entries"].is_array())
-        return stateLoadError(file, "missing or non-array entries");
+        return fail(stateLoadError(file, "missing or non-array entries").error());
 
     std::vector<core::DisabledDeviceEntry> parsed;
     try {
         for (const auto& j : doc["entries"]) parsed.push_back(entryFromJson(j));
     } catch (const nlohmann::json::exception& e) {
-        return stateLoadError(file, std::string("invalid entry: ") + e.what());
+        return fail(stateLoadError(file, std::string("invalid entry: ") + e.what()).error());
     }
     entries_ = std::move(parsed);
     return {};
 }
 
+bool StateStore::isDegraded() const {
+    const std::scoped_lock<std::mutex> lock(mutex_);
+    return degradedReason_.has_value();
+}
+
+std::optional<std::string> StateStore::loadError() const {
+    const std::scoped_lock<std::mutex> lock(mutex_);
+    return degradedReason_;
+}
+
+core::Error StateStore::degradedError() const {
+    const std::scoped_lock<std::mutex> lock(mutex_);
+    return makeDegradedError(degradedReason_.value_or("unknown load failure"));
+}
+
 WriteOutcome StateStore::commit(std::vector<core::DisabledDeviceEntry> next) {
+    if (degradedReason_) {
+        return {.kind = WriteOutcome::Kind::NotWritten,
+                .error = makeDegradedError(*degradedReason_)};
+    }
     std::string serialized;
     try {
         json doc{{"version", kStateFormatVersion}, {"entries", json::array()}};
@@ -125,6 +156,10 @@ WriteOutcome StateStore::replaceAll(std::vector<core::DisabledDeviceEntry> entri
 
 WriteOutcome StateStore::setGuardSuspended(const core::DeviceKey& key, bool suspended) {
     const std::scoped_lock<std::mutex> lock(mutex_);
+    if (degradedReason_) {
+        return {.kind = WriteOutcome::Kind::NotWritten,
+                .error = makeDegradedError(*degradedReason_)};
+    }
     auto next = entries_;
     for (auto& e : next) {
         if (e.key == key) {
@@ -138,6 +173,10 @@ WriteOutcome StateStore::setGuardSuspended(const core::DeviceKey& key, bool susp
 
 WriteOutcome StateStore::setLastSysfsPath(const core::DeviceKey& key, const std::string& path) {
     const std::scoped_lock<std::mutex> lock(mutex_);
+    if (degradedReason_) {
+        return {.kind = WriteOutcome::Kind::NotWritten,
+                .error = makeDegradedError(*degradedReason_)};
+    }
     auto next = entries_;
     for (auto& e : next) {
         if (e.key == key) {

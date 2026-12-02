@@ -553,3 +553,51 @@ TEST(ApplicationFacadeTest, DisabledOverlayFailureNamesWhatCouldNotBeRefreshed) 
     // ...and the same failed read is what the availability note is made of.
     ASSERT_TRUE(facade.daemonAvailability().has_value());
 }
+
+TEST(ApplicationFacadeTest,
+     DegradedListDisabledDevicesRecordsDegradedWithoutFlappingOnSnapshotList) {
+    runtime::EventBus bus;
+    runtime::TaskScheduler scheduler(2);
+    test::FakePal pal;
+    app::DeviceService svc(bus);
+    test::FakePrivilegedChannel channel;
+    const std::string degradedRaw =
+        "state.json could not be loaded (cannot load /var/lib/devmgrd/state.json: invalid JSON); "
+        "repair or restore the file and restart devmgrd";
+    channel.disabledEntries = core::makeError(core::Error::Code::Io, degradedRaw);
+    channel.snapshotMetas = std::vector<core::SnapshotMeta>{meta('a')};
+    core::Device d;
+    d.id = core::DeviceId{"u1"};
+    d.name = "Mouse";
+    d.bus = core::BusType::Usb;
+    d.status = core::DeviceStatus::Active;
+    pal.seedDevice(d);
+
+    app::ApplicationFacade facade(pal, scheduler, bus, svc, &channel);
+    facade.refresh().wait();
+
+    // Daemon answered with an operational/store Io error -> Degraded, not Unreachable.
+    EXPECT_EQ(facade.devices().size(), 1U);
+    auto note = facade.backendStatus().noteFor(core::BackendId::Devmgrd);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_EQ(note->kind, core::UnavailabilityKind::Degraded);
+    EXPECT_EQ(note->role, app::StatusSeverity::Warning);
+    EXPECT_EQ(note->diagnostic, degradedRaw);
+    EXPECT_EQ(note->text, core::unavailabilityText(core::BackendId::Devmgrd,
+                                                   core::UnavailabilityKind::Degraded));
+
+    // A subsequent successful SnapshotList must NOT clear Degraded or flap.
+    facade.refreshSnapshots().wait();
+    EXPECT_EQ(facade.snapshots().size(), 1U);
+    note = facade.backendStatus().noteFor(core::BackendId::Devmgrd);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_EQ(note->kind, core::UnavailabilityKind::Degraded);
+    EXPECT_EQ(note->diagnostic, degradedRaw);
+    ASSERT_TRUE(facade.daemonAvailability().has_value());
+
+    // Once state.json is repaired and devmgrd restarted, listDisabledDevices() clears Degraded.
+    channel.disabledEntries = std::vector<core::DisabledDeviceEntry>{};
+    facade.refresh().wait();
+    EXPECT_FALSE(facade.backendStatus().noteFor(core::BackendId::Devmgrd).has_value());
+    EXPECT_FALSE(facade.daemonAvailability().has_value());
+}

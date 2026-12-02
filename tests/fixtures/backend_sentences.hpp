@@ -17,6 +17,9 @@ namespace devmgr::tests {
 // core::unavailabilityText(BackendId::Devmgrd, UnavailabilityKind::Unreachable)
 constexpr const char* kDevmgrdUnreachableSentence =
     "Device service unavailable — showing read-only system state.";
+// core::unavailabilityText(BackendId::Devmgrd, UnavailabilityKind::Degraded)
+constexpr const char* kDevmgrdDegradedSentence =
+    "Device service state store degraded — repair state.json and restart.";
 // core::unavailabilityText(BackendId::Fwupd, UnavailabilityKind::Unreachable)
 constexpr const char* kFwupdUnreachableSentence =
     "Firmware updates unavailable — the fwupd service is not responding.";

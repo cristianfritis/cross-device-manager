@@ -383,3 +383,27 @@ TEST(BackendStatusVM, LogNamesTheBackendWithoutRewordingThePresentedSentence) {
     EXPECT_NE(lines[0].find("devmgrd"), std::string::npos) << lines[0];
     EXPECT_NE(lines[0].find(kDevmgrdRaw), std::string::npos) << lines[0];
 }
+
+TEST(BackendStatusVM, DegradedKindWarnsLogsOnceAndPreservesDiagnostic) {
+    LogCapture log;
+    BackendStatusVM vm;
+    const std::string raw =
+        "state.json could not be loaded (read state /var/lib/devmgrd/state.json: Permission "
+        "denied); repair or restore the file and restart devmgrd";
+    vm.observe(BackendId::Devmgrd, UnavailabilityKind::Degraded, raw);
+    vm.observe(BackendId::Devmgrd, UnavailabilityKind::Degraded, raw);
+
+    const auto note = vm.noteFor(BackendId::Devmgrd);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_EQ(note->kind, UnavailabilityKind::Degraded);
+    EXPECT_EQ(note->role, StatusSeverity::Warning);
+    EXPECT_EQ(noteRole(UnavailabilityKind::Degraded, /*blocksAttemptedVerb=*/false),
+              StatusSeverity::Warning);
+    EXPECT_EQ(noteRole(UnavailabilityKind::Degraded, /*blocksAttemptedVerb=*/true),
+              StatusSeverity::Warning);
+    EXPECT_EQ(note->text, unavailabilityText(BackendId::Devmgrd, UnavailabilityKind::Degraded));
+    EXPECT_EQ(note->diagnostic, raw);
+    EXPECT_EQ(note->text.find("/var/lib/devmgrd"), std::string::npos);
+    EXPECT_EQ(log.countWarnings(), 1U);
+    EXPECT_EQ(log.countContaining("degraded"), 1U);
+}

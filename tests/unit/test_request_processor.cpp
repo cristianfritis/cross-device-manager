@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include "devmgr/daemon/authority.hpp"
+#include "devmgr/core/backend_wording.hpp"
 #include "devmgr/daemon/request_processor.hpp"
 #include "devmgr/daemon/request_validation.hpp"
 #include "devmgr/daemon/snapshot_service.hpp"
@@ -295,7 +296,9 @@ TEST_F(RequestProcessorTest, BindDriverValidatesDriverName) {
 TEST_F(RequestProcessorTest, ListDisabledDevicesExposesStoreEntries) {
     pal_.unboundDriverResult = std::optional<std::string>{};
     ASSERT_TRUE(processor().setDeviceEnabled(":1.7", devicePath_, false).has_value());
-    EXPECT_EQ(processor().listDisabledDevices().size(), 1U);
+    auto listed = processor().listDisabledDevices();
+    ASSERT_TRUE(listed.has_value());
+    EXPECT_EQ(listed->size(), 1U);
 }
 
 namespace {
@@ -708,4 +711,72 @@ TEST_F(RequestProcessorTest, NonUtf8ModprobeFileRefusesDisableBeforeTouchingCont
     EXPECT_NE(r.error().message.find("devmgr-bad.conf"), std::string::npos);
     EXPECT_TRUE(pal_.setEnabledCalls.empty());
     EXPECT_TRUE(store_->entries().empty());
+}
+
+TEST_F(RequestProcessorTest, DegradedStateStoreEnforcesVerbTableBeforeGuardAndPolkit) {
+    auto p = processor();
+    // Seed two stored snapshots while healthy so we can verify SnapshotList
+    // and stored-vs-stored SnapshotDiff keep working after degradation.
+    auto snapA = p.snapshotCreate(":1.9", "before");
+    ASSERT_TRUE(snapA.has_value());
+    ASSERT_TRUE(p.setDeviceEnabled(":1.9", devicePath_, false).has_value());
+    auto snapB = p.snapshotCreate(":1.9", "after");
+    ASSERT_TRUE(snapB.has_value());
+
+    // Corrupt state.json and reload into degraded state-store mode.
+    const fs::path stateFile = root_ / "state/state.json";
+    {
+        std::ofstream out(stateFile, std::ios::binary | std::ios::trunc);
+        out << "{\"broken";
+    }
+    ASSERT_FALSE(store_->load().has_value());
+    ASSERT_TRUE(store_->isDegraded());
+
+    // Mark the device critical and deny polkit so we prove degraded refusal
+    // fires AFTER validation and BEFORE guard/polkit (M15).
+    prober_.next = devmgr::pal::CriticalityFacts{.rootBackingPaths = {devicePath_ + "/disk"}};
+    authority_.actions.clear();
+    authority_.answer = false;
+    pal_.setEnabledCalls.clear();
+
+    // Validation still runs first (M15): malformed args -> InvalidArgs, unknown path -> NotFound.
+    EXPECT_EQ(p.setDeviceEnabled(":1.9", "", false).error().code, Error::Code::InvalidArgs);
+    EXPECT_EQ(
+        p.setDeviceEnabled(":1.9", (root_ / "devices/does-not-exist").string(), false).error().code,
+        Error::Code::NotFound);
+    EXPECT_EQ(p.snapshotRestore(":1.9", "../evil").error().code, Error::Code::InvalidArgs);
+    EXPECT_EQ(p.snapshotDiff("../evil", "").error().code, Error::Code::InvalidArgs);
+
+    auto expectDegradedIo = [](const auto& res) {
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error().code, Error::Code::Io);
+        EXPECT_NE(res.error().message.find("state.json could not be loaded"), std::string::npos);
+        EXPECT_NE(res.error().message.find("restart devmgrd"), std::string::npos);
+        EXPECT_FALSE(core::isDaemonUnreachableError(res.error()));
+    };
+
+    // Every mutating verb, ListDisabledDevices, and live SnapshotDiff refuse with Io.
+    expectDegradedIo(p.listDisabledDevices());
+    expectDegradedIo(p.setDeviceEnabled(":1.9", devicePath_, false));
+    expectDegradedIo(p.setDeviceEnabled(":1.9", devicePath_, true));
+    expectDegradedIo(p.loadModule(":1.9", "usb_storage"));
+    expectDegradedIo(p.unloadModule(":1.9", "usb_storage"));
+    expectDegradedIo(p.bindDriver(":1.9", devicePath_, "usbhid"));
+    expectDegradedIo(p.unbindDriver(":1.9", devicePath_));
+    expectDegradedIo(p.snapshotCreate(":1.9", "blocked"));
+    expectDegradedIo(p.snapshotRestore(":1.9", *snapA));
+    expectDegradedIo(p.snapshotDelete(":1.9", *snapA));
+    expectDegradedIo(p.snapshotDiff(*snapA, ""));
+
+    // No polkit prompt and no hardware mutation occurred.
+    EXPECT_TRUE(authority_.actions.empty());
+    EXPECT_TRUE(pal_.setEnabledCalls.empty());
+
+    // Read-only snapshot listing and stored-vs-stored diff remain usable.
+    auto metas = p.snapshotList();
+    ASSERT_TRUE(metas.has_value()) << metas.error().message;
+    EXPECT_GE(metas->size(), 2U);
+    auto storedDiff = p.snapshotDiff(*snapA, *snapB);
+    ASSERT_TRUE(storedDiff.has_value()) << storedDiff.error().message;
+    EXPECT_FALSE(storedDiff->identical());
 }

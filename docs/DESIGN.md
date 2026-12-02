@@ -444,6 +444,7 @@ sentences:
 | Source | State | Sentence |
 | --- | --- | --- |
 | Device service (`devmgrd`) | unreachable | `Device service unavailable — showing read-only system state.` |
+| Device service (`devmgrd`) | degraded | `Device service state store degraded — repair state.json and restart.` |
 | Firmware updates (`fwupd`) | unreachable | `Firmware updates unavailable — the fwupd service is not responding.` |
 | DKMS status | absent | `DKMS status unavailable — DKMS is not installed on this system.` |
 

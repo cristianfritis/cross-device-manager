@@ -49,16 +49,28 @@ Serialization, parsing, and directory errors in the daemon's stores SHALL be ret
 - **WHEN** an exception is thrown while enforcement handles a hotplug event
 - **THEN** the exception is logged, the daemon keeps running, and the persisted entry is unchanged
 
-### Requirement: Unloadable state stops the daemon
-At startup the daemon SHALL load `state.json` before requesting its bus name. If the file is absent, the daemon starts with no recorded disables. If it cannot be read, exceeds 1 MiB, is not valid JSON, has the wrong shape, an entry that does not parse, or a `version` other than 1, the daemon SHALL log the path and the reason, leave the file byte-for-byte unchanged, create no `.bad-*` file, never own `org.devmgr.Manager1`, and exit with a non-zero status. `state.json` SHALL never be quarantined.
+### Requirement: Unloadable state enters degraded mode
+At startup the daemon SHALL load `state.json` before serving requests. If the file is absent, the daemon starts normally with no recorded disables. If it cannot be read, exceeds 1 MiB, is not valid JSON, has the wrong shape, an entry that does not parse, or a `version` other than 1, the daemon SHALL log the path and the reason, leave the file byte-for-byte unchanged, create no `.bad-*` file, enter degraded state-store mode, claim `org.devmgr.Manager1`, and skip startup and hotplug enforcement. `state.json` SHALL never be quarantined.
 
-#### Scenario: Invalid state file
-- **WHEN** `devmgrd` starts and `state.json` contains invalid JSON
-- **THEN** it exits non-zero without owning its bus name, the log names the file and the reason, and the file is unchanged with no `.bad-*` sibling
+While in degraded state-store mode:
+- `StateStore` mutators SHALL refuse writes with `Io` without modifying disk or memory.
+- `ApiVersion`, `SnapshotList`, and stored-vs-stored `SnapshotDiff(base, target)` (non-empty `target`) SHALL continue to succeed.
+- `ListDisabledDevices` SHALL fail with `org.devmgr.Error.Io` naming the `state.json` load error and instructing the operator to repair or restore the file and restart `devmgrd`, rather than returning an empty list.
+- Every mutating verb (`SetDeviceEnabled`, `LoadModule`, `UnloadModule`, `BindDriver`, `UnbindDriver`, `SnapshotCreate`, `SnapshotRestore`, `SnapshotDelete`) and live `SnapshotDiff(base, "")` SHALL fail with `org.devmgr.Error.Io` naming the same reason and restart instruction.
+- For every refused verb, the degraded check SHALL run after argument and path validation (`InvalidArgs`, `NotFound`) and before criticality guards or polkit authorization, and SHALL be re-checked under the apply mutex.
+- Refusal messages SHALL NOT contain any phrase the CLI classifies as "daemon unreachable", so CLI callers exit with the operation-failed code (5) rather than unreachable (4).
 
-#### Scenario: Unreadable state file
-- **WHEN** `devmgrd` starts and `state.json` cannot be read because of its permissions
-- **THEN** it exits non-zero, naming the file and "Permission denied", and the file is unchanged
+#### Scenario: Invalid state file starts degraded and leaves file untouched
+- **WHEN** `devmgrd` starts and `state.json` contains invalid JSON or cannot be read
+- **THEN** `devmgrd` stays running and owns `org.devmgr.Manager1`, logs the path and reason, leaves `state.json` byte-for-byte unchanged with no `.bad-*` sibling, and skips startup and hotplug enforcement
+
+#### Scenario: Degraded daemon refuses ListDisabledDevices and mutations without polkit prompts
+- **WHEN** `devmgrd` is in degraded state-store mode and a client calls `ListDisabledDevices`, `SetDeviceEnabled`, `LoadModule`, `UnloadModule`, `BindDriver`, `UnbindDriver`, `SnapshotCreate`, `SnapshotRestore`, `SnapshotDelete`, or `SnapshotDiff(base, "")`
+- **THEN** invalid arguments still fail with `InvalidArgs` and unknown paths still fail with `NotFound`, valid calls fail with `org.devmgr.Error.Io` naming the `state.json` error and restart instruction without invoking polkit authorization, and CLI calls exit 5
+
+#### Scenario: Degraded daemon keeps snapshot listing and stored diffs readable
+- **WHEN** `devmgrd` is in degraded state-store mode and a client calls `SnapshotList` or `SnapshotDiff(base, target)` with two stored snapshot ids
+- **THEN** both calls succeed and return the stored snapshot metadata and diff
 
 ### Requirement: Failure text names what failed
 Every new store or capture refusal SHALL use the existing `Io` code with text naming the operation, the file or device, and the system error or validation reason. Bytes in names or device strings that are not valid UTF-8, and backslashes, SHALL be written as `\xNN`, so the text is always valid UTF-8 and two different names never produce the same text.

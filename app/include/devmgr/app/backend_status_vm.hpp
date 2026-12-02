@@ -130,6 +130,11 @@ class BackendStatusVM {
     // healthy.
     void observe(core::BackendId backend, const std::optional<core::Error>& error);
 
+    // Explicit-kind observation when the caller distinguishes states that share
+    // an Error::Code (for example, devmgrd answering with a degraded state-store
+    // Io error versus transport Unreachable). Ignored when unsupported.
+    void observe(core::BackendId backend, core::UnavailabilityKind kind, std::string diagnostic);
+
     // Degraded backends only, in core::kAllBackends order. Empty when every
     // observed backend is healthy — a surface renders no region at all then.
     //
