@@ -4,6 +4,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 
 #include "devmgr/daemon/enforcement_service.hpp"
 #include "devmgr/services/device_key.hpp"
@@ -77,7 +78,7 @@ class EnforcementServiceTest : public ::testing::Test {
 TEST_F(EnforcementServiceTest, SweepReappliesDisableToReenabledDevice) {
     const auto d = usbDevice("/sys/devices/usb2/2-1", "AB12");
     pal_.seedDevice(d);
-    ASSERT_TRUE(store_->upsert(entryFor(d)).has_value());
+    ASSERT_TRUE(store_->upsert(entryFor(d)).toResult().has_value());
     service().sweep();
     ASSERT_EQ(pal_.setEnabledCalls.size(), 1U);
     EXPECT_EQ(pal_.setEnabledCalls[0].nativeId, d.nativeId);
@@ -88,14 +89,14 @@ TEST_F(EnforcementServiceTest, SweepSkipsAlreadyDisabledDevice) {
     auto d = usbDevice("/sys/devices/usb2/2-1", "AB12");
     d.status = DeviceStatus::Disabled;
     pal_.seedDevice(d);
-    ASSERT_TRUE(store_->upsert(entryFor(d)).has_value());
+    ASSERT_TRUE(store_->upsert(entryFor(d)).toResult().has_value());
     service().sweep();
     EXPECT_TRUE(pal_.setEnabledCalls.empty());
 }
 
 TEST_F(EnforcementServiceTest, HotplugReappearanceAtNewPortReappliesAndUpdatesPath) {
     const auto original = usbDevice("/sys/devices/usb2/2-1", "AB12");
-    ASSERT_TRUE(store_->upsert(entryFor(original)).has_value());
+    ASSERT_TRUE(store_->upsert(entryFor(original)).toResult().has_value());
     const auto moved = usbDevice("/sys/devices/usb1/1-9", "AB12");  // serial tier matches
     pal_.seedDevice(moved);
     auto svc = service();
@@ -108,7 +109,7 @@ TEST_F(EnforcementServiceTest, HotplugReappearanceAtNewPortReappliesAndUpdatesPa
 TEST_F(EnforcementServiceTest, GuardRefusalSuspendsInsteadOfEnforcing) {
     const auto d = usbDevice("/sys/devices/usb2/2-1", "AB12");
     pal_.seedDevice(d);
-    ASSERT_TRUE(store_->upsert(entryFor(d)).has_value());
+    ASSERT_TRUE(store_->upsert(entryFor(d)).toResult().has_value());
     // Topology changed: this device now hosts the root disk.
     prober_.next = devmgr::pal::CriticalityFacts{.rootBackingPaths = {d.nativeId + "/disk"}};
     service().sweep();
@@ -121,7 +122,7 @@ TEST_F(EnforcementServiceTest, SuccessfulReapplyClearsSuspension) {
     pal_.seedDevice(d);
     auto e = entryFor(d);
     e.guardSuspended = true;
-    ASSERT_TRUE(store_->upsert(e).has_value());
+    ASSERT_TRUE(store_->upsert(e).toResult().has_value());
     service().sweep();
     ASSERT_EQ(pal_.setEnabledCalls.size(), 1U);
     EXPECT_FALSE(store_->entries()[0].guardSuspended);
@@ -130,7 +131,7 @@ TEST_F(EnforcementServiceTest, SuccessfulReapplyClearsSuspension) {
 TEST_F(EnforcementServiceTest, ControllerFailureIsLoggedAndDoesNotThrow) {
     const auto d = usbDevice("/sys/devices/usb2/2-1", "AB12");
     // NOT seeded into pal_ devices' enabled_ map => setEnabled returns NotFound.
-    ASSERT_TRUE(store_->upsert(entryFor(d)).has_value());
+    ASSERT_TRUE(store_->upsert(entryFor(d)).toResult().has_value());
     auto svc = service();
     EXPECT_NO_THROW(svc.onHotplug({devmgr::pal::HotplugEvent::Action::Added, d}));
     EXPECT_EQ(store_->entries().size(), 1U);  // entry stays for the next try
@@ -138,7 +139,7 @@ TEST_F(EnforcementServiceTest, ControllerFailureIsLoggedAndDoesNotThrow) {
 
 TEST_F(EnforcementServiceTest, RemovalEventsAreIgnored) {
     const auto d = usbDevice("/sys/devices/usb2/2-1", "AB12");
-    ASSERT_TRUE(store_->upsert(entryFor(d)).has_value());
+    ASSERT_TRUE(store_->upsert(entryFor(d)).toResult().has_value());
     auto svc = service();
     svc.onHotplug({devmgr::pal::HotplugEvent::Action::Removed, d});
     EXPECT_TRUE(pal_.setEnabledCalls.empty());
@@ -158,7 +159,7 @@ TEST_F(EnforcementServiceTest, SweepFallsBackToSysfsWhenEnumeratorMissesDevice) 
     seeded.nativeId = path;
     pal_.seedDevice(seeded);  // controller side only — the enumerator below sees nothing
     auto e = entryFor(usbDevice(path, "AB12"));
-    ASSERT_TRUE(store_->upsert(e).has_value());
+    ASSERT_TRUE(store_->upsert(e).toResult().has_value());
     EmptyEnumerator empty;
     EnforcementService svc(empty, pal_, prober_, *store_, mutex_);
     svc.sweep();
@@ -173,7 +174,7 @@ TEST_F(EnforcementServiceTest, SweepFallbackSkipsDeviceAlreadyDisabledOnDisk) {
     Device seeded;
     seeded.nativeId = path;
     pal_.seedDevice(seeded);
-    ASSERT_TRUE(store_->upsert(entryFor(usbDevice(path, "AB12"))).has_value());
+    ASSERT_TRUE(store_->upsert(entryFor(usbDevice(path, "AB12"))).toResult().has_value());
     EmptyEnumerator empty;
     EnforcementService svc(empty, pal_, prober_, *store_, mutex_);
     svc.sweep();
@@ -198,7 +199,7 @@ TEST_F(EnforcementServiceTest, SweepFallbackReappliesUnbindMechanism) {
     auto e = entryFor(usbDevice(path, "SER-unbind"));
     e.mechanism = "unbind";
     e.lastDriver = "e1000e";
-    ASSERT_TRUE(store_->upsert(e).has_value());
+    ASSERT_TRUE(store_->upsert(e).toResult().has_value());
 
     EmptyEnumerator empty;
     EnforcementService svc(empty, pal_, prober_, *store_, mutex_);
@@ -212,11 +213,51 @@ TEST_F(EnforcementServiceTest, SweepFallbackReappliesUnbindMechanism) {
 
 TEST_F(EnforcementServiceTest, SweepFallbackIgnoresVanishedPath) {
     // Entry survives, but the device is physically gone: no re-apply, no throw.
-    ASSERT_TRUE(
-        store_->upsert(entryFor(usbDevice((dir_ / "devices/gone").string(), "AB12"))).has_value());
+    ASSERT_TRUE(store_->upsert(entryFor(usbDevice((dir_ / "devices/gone").string(), "AB12")))
+                    .toResult()
+                    .has_value());
     EmptyEnumerator empty;
     EnforcementService svc(empty, pal_, prober_, *store_, mutex_);
     EXPECT_NO_THROW(svc.sweep());
     EXPECT_TRUE(pal_.setEnabledCalls.empty());
     EXPECT_EQ(store_->entries().size(), 1U);
+}
+
+TEST_F(EnforcementServiceTest, HotplugRereadsEntryUnderApplyMutexAfterProbe) {
+    const auto d = usbDevice("/sys/devices/usb2/2-1", "AB12");
+    pal_.seedDevice(d);
+    const auto e = entryFor(d);
+    ASSERT_TRUE(store_->upsert(e).toResult().has_value());
+
+    prober_.onProbe = [&]() { (void)store_->remove(e.key); };
+    auto svc = service();
+    svc.onHotplug({devmgr::pal::HotplugEvent::Action::Added, d});
+    EXPECT_TRUE(pal_.setEnabledCalls.empty());
+    EXPECT_TRUE(store_->entries().empty());
+}
+
+TEST_F(EnforcementServiceTest, ExceptionsFromProberAreCaughtAndLoggedAndSweepContinues) {
+    const auto d1 = usbDevice("/sys/devices/usb2/2-1", "FIRST");
+    const auto d2 = usbDevice("/sys/devices/usb2/2-2", "SECOND");
+    pal_.seedDevice(d1);
+    pal_.seedDevice(d2);
+    ASSERT_TRUE(store_->upsert(entryFor(d1)).toResult().has_value());
+    ASSERT_TRUE(store_->upsert(entryFor(d2)).toResult().has_value());
+
+    int calls = 0;
+    prober_.onProbe = [&]() {
+        ++calls;
+        if (calls == 1) throw std::runtime_error("boom");
+    };
+    auto svc = service();
+    EXPECT_NO_THROW(svc.onHotplug({devmgr::pal::HotplugEvent::Action::Added, d1}));
+    EXPECT_TRUE(pal_.setEnabledCalls.empty());
+    EXPECT_EQ(store_->entries().size(), 2U);
+
+    // Reset call counter: 1st device in sweep throws, 2nd still gets enforced.
+    calls = 0;
+    EXPECT_NO_THROW(svc.sweep());
+    ASSERT_EQ(pal_.setEnabledCalls.size(), 1U);
+    EXPECT_EQ(pal_.setEnabledCalls[0].nativeId, d2.nativeId);
+    EXPECT_EQ(store_->entries().size(), 2U);
 }

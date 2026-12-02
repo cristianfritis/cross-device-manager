@@ -40,12 +40,14 @@ class SnapshotService {
     // snapshot is deleted. Corrupt/unsupported files are refused by the store.
     core::Result<void> remove(const std::string& id);
 
-    // Integrity-check -> own auto safety snapshot -> atomic write-back
-    // (StateStore replace-all + modprobe.d rewrite) -> hardware convergence
-    // (re-apply restored disables with per-device guard re-check; re-enable
-    // devices whose entries the restore removed). Guard refusals and
-    // per-device failures are ITEMS in the returned outcome, never verb
-    // errors; only integrity/safety-snapshot/write-back failures abort.
+    // Integrity-check -> live capture + own auto safety snapshot (protecting
+    // `id` from pruning) -> atomic write-back (StateStore replace-all +
+    // modprobe.d rewrite) -> hardware convergence (re-apply restored disables
+    // with per-device guard re-check; re-enable devices whose entries the
+    // restore removed). Guard refusals and modprobe/device write-back failures
+    // are ITEMS in the returned outcome, never verb errors; only
+    // integrity/capture/safety-snapshot/`NotWritten` state errors abort, and
+    // `WrittenNotDurable` on state finishes convergence then reports Io.
     core::Result<core::RestoreOutcome> restore(const std::string& id);
 
     // ApiVersion 4 read verb. What-changed between two stored snapshots, or —
@@ -59,8 +61,10 @@ class SnapshotService {
     core::Result<core::SnapshotDiff> diff(const std::string& baseId, const std::string& targetId);
 
     // Current devmgr-owned state as a snapshot payload (entries + devmgr-*
-    // modprobe.d files). Exposed for the restore path's pre/post diffing.
-    [[nodiscard]] core::SnapshotPayload capturePayload() const;
+    // modprobe.d files). Fails with Io if the modprobe directory cannot be
+    // listed or any owned file cannot be read, exceeds kJsonMaxBytes, or has a
+    // non-UTF-8 name or content. Exposed for restore's pre/post diffing.
+    [[nodiscard]] core::Result<core::SnapshotPayload> capturePayload() const;
 
    private:
     void writeBackModprobe(const core::SnapshotPayload& pre, const core::SnapshotPayload& target,

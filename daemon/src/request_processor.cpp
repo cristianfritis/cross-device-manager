@@ -1,10 +1,16 @@
 #include "devmgr/daemon/request_processor.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <utility>
 
+#include <nlohmann/json.hpp>
+#include <spdlog/spdlog.h>
+
+#include "devmgr/daemon/atomic_file.hpp"
+#include "devmgr/daemon/entry_json.hpp"
 #include "devmgr/daemon/request_validation.hpp"
 #include "devmgr/daemon/sysfs_device_probe.hpp"
 #include "devmgr/services/critical_device_guard.hpp"
@@ -18,6 +24,33 @@ std::int64_t nowUtc() {
     return std::chrono::duration_cast<std::chrono::seconds>(
                std::chrono::system_clock::now().time_since_epoch())
         .count();
+}
+
+core::Result<void> validateEntryUtf8(const core::DisabledDeviceEntry& entry,
+                                     const std::string& canonical) {
+    try {
+        (void)entryToJson(entry).dump();
+        return {};
+    } catch (const nlohmann::json::type_error&) {
+        const std::array<std::pair<const char*, const std::string*>, 6> fields = {
+            {{"bus", &entry.key.bus},
+             {"vendor_id", &entry.key.vendorId},
+             {"product_id", &entry.key.productId},
+             {"serial", &entry.key.serial},
+             {"position", &entry.key.position},
+             {"path", &entry.lastSysfsPath}}};
+        for (const auto& [fieldName, value] : fields) {
+            if (!isValidUtf8(*value)) {
+                return core::makeError(core::Error::Code::Io,
+                                       "device " + escapeForMessage(canonical) + " has a " +
+                                           fieldName + " (" + escapeForMessage(*value) +
+                                           ") that is not valid UTF-8; devmgr cannot record it");
+            }
+        }
+        return core::makeError(core::Error::Code::Io,
+                               "device " + escapeForMessage(canonical) +
+                                   " has a field that is not valid UTF-8; devmgr cannot record it");
+    }
 }
 }  // namespace
 
@@ -84,41 +117,76 @@ core::Result<void> RequestProcessor::applyDisable(const std::string& canonical) 
     } else {
         entry.key = services::makeDeviceKey(deviceFromSysfs(canonical));
     }
+    entry.lastSysfsPath = canonical;
+    entry.disabledAtUtc = nowUtc();
+    // Q5: serialize identity fields before calling the controller so non-UTF-8
+    // device strings are refused before any hardware change.
+    if (auto valid = validateEntryUtf8(entry, canonical); !valid) return valid;
+
     auto applied = controller_.setEnabled(canonical, false, "");
     if (!applied) return tl::unexpected(applied.error());
     entry.mechanism = applied->has_value() ? "unbind" : "authorized";
     entry.lastDriver = applied->value_or("");
-    entry.lastSysfsPath = canonical;
-    entry.disabledAtUtc = nowUtc();
-    return store_.upsert(entry);
+
+    const WriteOutcome saved = store_.upsert(entry);
+    if (saved.kind == WriteOutcome::Kind::Durable) return {};
+    if (saved.kind == WriteOutcome::Kind::WrittenNotDurable) {
+        return core::makeError(core::Error::Code::Io,
+                               "device disabled and recorded, but state.json durability is not "
+                               "confirmed (" +
+                                   saved.error.message + ")");
+    }
+    // B1: record was not written; re-enable the device so hardware and disk stay aligned.
+    auto reEnabled = controller_.setEnabled(canonical, true, entry.lastDriver);
+    if (reEnabled) {
+        return core::makeError(
+            core::Error::Code::Io,
+            "could not save state.json (" + saved.error.message + "); device re-enabled");
+    }
+    return core::makeError(core::Error::Code::Io,
+                           "could not save state.json (" + saved.error.message +
+                               ") and re-enabling failed (" + reEnabled.error().message +
+                               "); the device is disabled and not recorded");
 }
 
 core::Result<void> RequestProcessor::applyEnable(const std::string& canonical) {
-    // Enable: delete the entry FIRST, then rebind — a rebind failure must
-    // leave "enabled-but-unbound" with a clear error, never a lying store.
-    // Match by lastSysfsPath OR by device key: after a daemon-down replug the
-    // stored path is stale while the key still identifies the device
-    // (Phase 5 review F-3). Guard the sysfs probe on directory existence,
-    // same as EnforcementService::maybeReapply's fallback (enforcement_
-    // service.cpp) — canonical is already validated by canonicalContained()
-    // for every real caller, but applyEnable must not assume that here.
+    // Enable: touch hardware FIRST, keeping the record if the controller fails
+    // (B11). If the hardware enable succeeds and removing the record is not
+    // written, leave the device enabled and warn the caller (Q2) rather than
+    // re-disabling hardware on a full/read-only disk. Match by lastSysfsPath
+    // OR device key (Phase 5 review F-3).
     std::error_code dirEc;
     const bool probable = fs::is_directory(canonical, dirEc);
     const core::Device probed = probable ? deviceFromSysfs(canonical) : core::Device{};
+    std::optional<core::DeviceKey> matchedKey;
     std::string hint;
     for (const auto& e : store_.entries()) {
         const bool pathMatch = e.lastSysfsPath == canonical;
         const bool keyMatch = probable && services::matchesDevice(e.key, probed);
         if (pathMatch || keyMatch) {
+            matchedKey = e.key;
             hint = e.lastDriver;
-            auto removed = store_.remove(e.key);
-            if (!removed) return removed;
             break;
         }
     }
     auto applied = controller_.setEnabled(canonical, true, hint);
     if (!applied) return tl::unexpected(applied.error());
-    return {};
+    if (!matchedKey) return {};
+
+    const WriteOutcome removed = store_.remove(*matchedKey);
+    if (removed.kind == WriteOutcome::Kind::Durable) return {};
+    if (removed.kind == WriteOutcome::Kind::WrittenNotDurable) {
+        return core::makeError(core::Error::Code::Io,
+                               "device enabled and its record removed, but state.json durability "
+                               "is not confirmed (" +
+                                   removed.error.message + ")");
+    }
+    const std::string msg = "device enabled, but state.json could not be updated (" +
+                            removed.error.message +
+                            "); devmgr will disable it again on the next hotplug or restart "
+                            "unless you retry the enable after fixing the disk";
+    spdlog::warn("{}", msg);
+    return core::makeError(core::Error::Code::Io, msg);
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) — CallerId aliases std::string

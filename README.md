@@ -315,6 +315,27 @@ a change without an undo is worse than no change.
 - **Guard refusals are final.** If convergence would disable a device the
   guard now considers critical (e.g. it hosts the root disk), that item is
   reported as refused and the device stays enabled.
+- **Snapshots damaged by earlier versions.** Restoring a snapshot taken before
+  store-integrity hardening can empty or delete a `devmgr-*.conf` file that was
+  unreadable when that snapshot was captured; check the restore outcome and undo
+  using the safety snapshot id it names.
+
+### Troubleshooting
+
+#### `devmgrd` will not start: cannot load `state.json`
+
+`devmgrd` refuses to start if `/var/lib/devmgrd/state.json` exists but cannot be
+read, exceeds 1 MiB, or fails JSON/schema validation (leaving the file in place).
+
+1. Read the logged path and reason:
+   - systemd: `journalctl -u devmgrd`
+   - OpenRC: `/var/log/devmgrd.log`
+2. If the error is a permission or ownership failure, fix the owner/mode on
+   `/var/lib/devmgrd/state.json` and restart `devmgrd`.
+3. If the file is invalid and you have a known-good backup (or snapshot copy),
+   restore it. Moving an invalid `state.json` aside lets `devmgrd` start, but
+   **discards every recorded device disable** (re-disabled enforcement will not
+   run for previously disabled devices).
 
 ### Authorization (snapshot verbs)
 

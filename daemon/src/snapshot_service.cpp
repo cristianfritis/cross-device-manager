@@ -3,11 +3,12 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
 #include <utility>
 
+#include <spdlog/spdlog.h>
+
 #include "devmgr/daemon/atomic_file.hpp"
+#include "devmgr/daemon/request_validation.hpp"
 #include "devmgr/daemon/sysfs_device_probe.hpp"
 #include "devmgr/services/critical_device_guard.hpp"
 #include "devmgr/services/device_key.hpp"
@@ -49,6 +50,30 @@ std::string resolvePathFor(const core::DisabledDeviceEntry& e,
     if (!e.lastSysfsPath.empty() && fs::is_directory(e.lastSysfsPath, ec)) return e.lastSysfsPath;
     return {};
 }
+
+core::Result<std::optional<std::string>> readModprobeFile(const fs::path& file) {
+    const auto raw = readFileBounded(file, validation::kJsonMaxBytes);
+    if (raw.kind == ReadOutcome::Kind::Absent) return std::optional<std::string>{};
+    if (raw.kind == ReadOutcome::Kind::Failed) {
+        const std::string msg =
+            raw.err != 0
+                ? ioFailureText("read modprobe file", file, raw.err)
+                : "read modprobe file " + escapeForMessage(file.string()) + ": " + raw.detail;
+        return tl::unexpected(core::Error{core::Error::Code::Io, msg});
+    }
+    if (raw.kind == ReadOutcome::Kind::TooLarge) {
+        return core::makeError(
+            core::Error::Code::Io,
+            "read modprobe file " + escapeForMessage(file.string()) + " " + raw.detail);
+    }
+    if (!isValidUtf8(raw.bytes)) {
+        return core::makeError(
+            core::Error::Code::Io,
+            escapeForMessage(file.string()) + " is not valid UTF-8; save it as UTF-8 and retry");
+    }
+    return std::optional<std::string>{raw.bytes};
+}
+
 }  // namespace
 
 SnapshotService::SnapshotService(ISnapshotStore& store, StateStore& state,
@@ -62,25 +87,38 @@ SnapshotService::SnapshotService(ISnapshotStore& store, StateStore& state,
       prober_(prober),
       modprobeDir_(std::move(modprobeDir)) {}
 
-core::SnapshotPayload SnapshotService::capturePayload() const {
+core::Result<core::SnapshotPayload> SnapshotService::capturePayload() const {
     core::SnapshotPayload payload;
     payload.entries = state_.entries();
-    std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(modprobeDir_, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        const auto name = entry.path().filename().string();
+    const DirListing listing = listDirectory(modprobeDir_);
+    if (listing.kind == DirListing::Kind::Absent) return payload;
+    if (listing.kind == DirListing::Kind::Failed) {
+        const std::string msg =
+            listing.err != 0 ? ioFailureText("list modprobe directory", modprobeDir_, listing.err)
+                             : "list modprobe directory " + escapeForMessage(modprobeDir_) + ": " +
+                                   listing.detail;
+        return tl::unexpected(core::Error{core::Error::Code::Io, msg});
+    }
+    for (const auto& name : listing.names) {
         if (!isDevmgrOwned(name)) continue;
-        std::ifstream in(entry.path());
-        std::ostringstream content;
-        content << in.rdbuf();
-        payload.modprobeFiles[name] = content.str();
+        const fs::path file = fs::path(modprobeDir_) / name;
+        if (!isValidUtf8(name)) {
+            return core::makeError(core::Error::Code::Io,
+                                   "modprobe file name " + escapeForMessage(file.string()) +
+                                       " is not valid UTF-8; rename it and retry");
+        }
+        auto content = readModprobeFile(file);
+        if (!content) return tl::unexpected(content.error());
+        if (*content) payload.modprobeFiles[name] = std::move(**content);
     }
     return payload;
 }
 
 core::Result<std::string> SnapshotService::create(core::SnapshotTrigger trigger,
                                                   const core::SnapshotReason& reason) {
-    return store_.put(capturePayload(), trigger, reason, nowUtc());
+    auto payload = capturePayload();
+    if (!payload) return tl::unexpected(payload.error());
+    return store_.put(*payload, trigger, reason, nowUtc());
 }
 
 core::Result<std::vector<core::SnapshotMeta>> SnapshotService::list() {
@@ -98,7 +136,9 @@ core::Result<core::SnapshotDiff> SnapshotService::diff(const std::string& baseId
 
     core::SnapshotPayload target;
     if (targetId.empty()) {
-        target = capturePayload();  // live system state
+        auto live = capturePayload();
+        if (!live) return tl::unexpected(live.error());
+        target = std::move(*live);
     } else {
         auto stored = store_.read(targetId);
         if (!stored) return tl::unexpected(stored.error());
@@ -115,11 +155,13 @@ core::Result<core::RestoreOutcome> SnapshotService::restore(const std::string& i
     auto snap = store_.read(id);  // (1) integrity: corrupt/unknown/future all refuse here
     if (!snap) return tl::unexpected(snap.error());
 
-    const core::SnapshotPayload pre = capturePayload();
-    // (2) Own safety snapshot BEFORE mutating anything, so restore is undoable.
+    auto pre = capturePayload();
+    if (!pre) return tl::unexpected(pre.error());
+
+    // (2) Own safety snapshot BEFORE mutating anything, protecting `id` from pruning.
     auto safety =
-        store_.put(pre, core::SnapshotTrigger::Auto,
-                   core::SnapshotReason{.verb = "SnapshotRestore", .subject = id}, nowUtc());
+        store_.put(*pre, core::SnapshotTrigger::Auto,
+                   core::SnapshotReason{.verb = "SnapshotRestore", .subject = id}, nowUtc(), {id});
     if (!safety) return tl::unexpected(safety.error());
 
     core::RestoreOutcome outcome;
@@ -127,14 +169,23 @@ core::Result<core::RestoreOutcome> SnapshotService::restore(const std::string& i
     outcome.safetySnapshotId = *safety;
 
     // (3) Atomic write-back of everything devmgr owns.
-    if (auto replaced = state_.replaceAll(snap->payload.entries); !replaced)
-        return tl::unexpected(replaced.error());
-    writeBackModprobe(pre, snap->payload, outcome.items);
+    const WriteOutcome replaced = state_.replaceAll(snap->payload.entries);
+    if (replaced.kind == WriteOutcome::Kind::NotWritten) return tl::unexpected(replaced.error);
+    writeBackModprobe(*pre, snap->payload, outcome.items);
 
     // (4) Hardware convergence: entries the restore removed get re-enable
     // attempts; entries now desired get the enforcement re-apply treatment.
-    reEnableRemoved(pre, snap->payload, outcome.items);
+    reEnableRemoved(*pre, snap->payload, outcome.items);
     reApplyRestored(outcome.items);
+
+    if (replaced.kind == WriteOutcome::Kind::WrittenNotDurable) {
+        const std::string msg = "restore of " + core::snapshotShortId(id) +
+                                " applied (safety snapshot " + core::snapshotShortId(*safety) +
+                                "), but state.json durability is not confirmed (" +
+                                replaced.error.message + ")";
+        spdlog::warn("{}", msg);
+        return core::makeError(core::Error::Code::Io, msg);
+    }
     return outcome;
 }
 
@@ -153,7 +204,7 @@ void SnapshotService::writeBackModprobe(const core::SnapshotPayload& pre,
     for (const auto& [name, content] : target.modprobeFiles) {
         const auto pretty = pre.modprobeFiles.find(name);
         if (pretty != pre.modprobeFiles.end() && pretty->second == content) continue;
-        auto written = atomicWriteFile(fs::path(modprobeDir_), name, content);
+        auto written = atomicWriteFile(fs::path(modprobeDir_), name, content).toResult();
         items.push_back({.subject = name,
                          .action = "modprobe-write",
                          .status = written ? "ok" : "failed",
@@ -234,7 +285,7 @@ core::RestoreItemOutcome SnapshotService::reApplyOne(const core::DisabledDeviceE
                 .detail = "criticality probe failed: " + facts.error().message};
     const auto verdict = services::evaluateDisable(*facts, device.nativeId);
     if (!verdict.allowed) {
-        if (auto r = state_.setGuardSuspended(entry.key, true); !r) {
+        if (auto r = state_.setGuardSuspended(entry.key, true).toResult(); !r) {
             return {
                 .subject = device.nativeId,
                 .action = "re-apply-disable",
@@ -254,8 +305,8 @@ core::RestoreItemOutcome SnapshotService::reApplyOne(const core::DisabledDeviceE
                 .status = "failed",
                 .detail = applied.error().message};
     if (entry.lastSysfsPath != device.nativeId)
-        (void)state_.setLastSysfsPath(entry.key, device.nativeId);
-    if (entry.guardSuspended) (void)state_.setGuardSuspended(entry.key, false);
+        (void)state_.setLastSysfsPath(entry.key, device.nativeId).toResult();
+    if (entry.guardSuspended) (void)state_.setGuardSuspended(entry.key, false).toResult();
     return {.subject = device.nativeId, .action = "re-apply-disable", .status = "ok", .detail = ""};
 }
 

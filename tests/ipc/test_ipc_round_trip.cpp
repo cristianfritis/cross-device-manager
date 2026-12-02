@@ -545,3 +545,62 @@ TEST_F(IpcRoundTripTest, CliSnapshotVerbsRoundTripThroughTheBus) {
     EXPECT_EQ(empty.code, 0);
     EXPECT_NE(empty.out.find("(no snapshots)"), std::string::npos);
 }
+
+TEST_F(IpcRoundTripTest, InvalidStateJsonPreventsStartupAndNeverOwnsBusName) {
+    fs::create_directories(root_ / "state");
+    const fs::path stateFile = root_ / "state/state.json";
+    {
+        std::ofstream out(stateFile, std::ios::binary | std::ios::trunc);
+        out << "{\"garbage";
+    }
+
+    const pid_t pid = ::fork();
+    ASSERT_NE(pid, -1);
+    if (pid == 0) {
+        ::execl(DEVMGRD_BIN, "devmgrd", "--bus", "session", "--sysfs-root", root_.c_str(),
+                "--mounts-path", (root_ / "mounts").c_str(), "--state-dir",
+                (root_ / "state").c_str(), "--modprobe-dir", (root_ / "modprobe.d").c_str(),
+                "--authority", "allow-all", static_cast<char*>(nullptr));
+        ::_exit(127);
+    }
+
+    int status = 0;
+    bool exited = false;
+    for (int i = 0; i < 200; ++i) {
+        const pid_t rc = ::waitpid(pid, &status, WNOHANG);
+        if (rc == pid) {
+            exited = true;
+            break;
+        }
+        ASSERT_NE(rc, -1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (!exited) {
+        ::kill(pid, SIGKILL);
+        ::waitpid(pid, &status, 0);
+        FAIL() << "devmgrd stayed running despite invalid state.json";
+    }
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_NE(WEXITSTATUS(status), 0);
+
+    // Confirm org.devmgr.Manager1 has no owner on the session bus.
+    FILE* pipe = ::popen(
+        "dbus-send --session --print-reply --dest=org.freedesktop.DBus "
+        "/org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner "
+        "string:org.devmgr.Manager1 2>/dev/null",
+        "r");
+    ASSERT_NE(pipe, nullptr);
+    std::string reply;
+    std::array<char, 256> buf{};
+    std::size_t n = 0;
+    while ((n = ::fread(buf.data(), 1, buf.size(), pipe)) > 0) reply.append(buf.data(), n);
+    ASSERT_EQ(::pclose(pipe), 0);
+    EXPECT_NE(reply.find("boolean false"), std::string::npos) << reply;
+
+    // File must remain byte-identical with zero .bad-* siblings.
+    EXPECT_EQ(readFile(stateFile), "{\"garbage");
+    for (const auto& entry : fs::directory_iterator(root_ / "state")) {
+        EXPECT_EQ(entry.path().filename().string().find(".bad-"), std::string::npos)
+            << entry.path();
+    }
+}

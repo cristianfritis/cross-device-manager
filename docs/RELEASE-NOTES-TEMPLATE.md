@@ -56,6 +56,19 @@ dependency is attached and covered by `SHA256SUMS`.
 - **No firmware rollback** — snapshots exclude firmware by design.
 - Restore can complete *partially converged* when the criticality guard
   refuses an item; refusals are reported, never bypassed.
+- **Snapshots captured by earlier versions** can empty or delete a
+  `devmgr-*.conf` file that was unreadable at capture time; check the restore
+  result and undo with the safety snapshot it names.
+
+### Upgrade behavior changes
+
+- An unreadable, oversized, or invalid `/var/lib/devmgrd/state.json` now stops
+  `devmgrd` at startup (leaving the file untouched and logging the path and
+  reason) instead of quarantining it and starting with no recorded disables.
+- Snapshot files that cannot be read or exceed 1 MiB are now listed as
+  `unsupported` and left untouched instead of being quarantined as corrupt.
+- Snapshot format v1, `state.json` v1, and D-Bus `ApiVersion` 4 are unchanged;
+  downgrading reads every file this version writes.
 - Supported: Ubuntu 22.04/24.04 (deb, smoke-tested on 22.04) and
   systemd/OpenRC distros via tarball, x86_64 only. GUI needs a graphical
   session with a polkit agent.

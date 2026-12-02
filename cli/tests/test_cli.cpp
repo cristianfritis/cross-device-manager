@@ -362,6 +362,36 @@ INSTANTIATE_TEST_SUITE_P(
                     std::string{"snapshot dead0 is corrupt"},
                     std::string{"restore item failed: No such file or directory"}));
 
+INSTANTIATE_TEST_SUITE_P(
+    StoreIntegrityRefusals, CliFailedMessages,
+    testing::Values(
+        std::string{"could not save state.json (open /var/lib/devmgrd/state.json.tmp: Is a "
+                    "directory); device re-enabled"},
+        std::string{"could not save state.json (open /var/lib/devmgrd/state.json.tmp: Is a "
+                    "directory) and re-enabling failed (write failed: Input/output error); the "
+                    "device is disabled and not recorded"},
+        std::string{"device enabled, but state.json could not be updated (open "
+                    "/var/lib/devmgrd/state.json.tmp: Is a directory); devmgr will disable it "
+                    "again on the next hotplug or restart unless you retry the enable after "
+                    "fixing the disk"},
+        std::string{"device /sys/devices/usb1/1-4 has a serial (BAD\\xffSER) that is not valid "
+                    "UTF-8; devmgr cannot record it"},
+        std::string{"/etc/modprobe.d/devmgr-blacklist.conf is not valid UTF-8; save it as UTF-8 "
+                    "and retry"},
+        std::string{"read snapshot /var/lib/devmgrd/snapshots/dead.json: not a regular file"},
+        std::string{"read snapshot /var/lib/devmgrd/snapshots/dead.json: Permission denied"},
+        std::string{"read snapshot /var/lib/devmgrd/snapshots/dead.json is 1048577 bytes; limit "
+                    "1048576"},
+        std::string{"snapshot deadbeef written, but its durability is not confirmed (fsync "
+                    "directory /var/lib/devmgrd/snapshots: Input/output error); mutation refused"},
+        std::string{"restore of deadbeef applied (safety snapshot cafebabe), but state.json "
+                    "durability is not confirmed (fsync directory /var/lib/devmgrd: Input/output "
+                    "error)"},
+        std::string{"device disabled and recorded, but state.json durability is not confirmed "
+                    "(fsync directory /var/lib/devmgrd: Input/output error)"},
+        std::string{"device enabled and its record removed, but state.json durability is not "
+                    "confirmed (fsync directory /var/lib/devmgrd: Input/output error)"}));
+
 // The remaining domain codes keep their own exit code, independent of message.
 TEST(CliErrors, UnsupportedApiMapsToExitFive) {
     FakeChannel ch;

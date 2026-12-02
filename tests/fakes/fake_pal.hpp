@@ -1,4 +1,6 @@
 #pragma once
+#include <deque>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -31,6 +33,11 @@ class FakePal final : public pal::IDeviceEnumerator,
     core::Result<std::optional<std::string>> setEnabled(const std::string& nativeId, bool enabled,
                                                         const std::string& hint) override {
         setEnabledCalls.push_back({nativeId, enabled, hint});
+        if (!setEnabledFailures.empty()) {
+            auto failure = std::move(setEnabledFailures.front());
+            setEnabledFailures.pop_front();
+            if (failure) return tl::unexpected(std::move(*failure));
+        }
         const auto it = enabled_.find(nativeId);
         if (it == enabled_.end())
             return core::makeError(core::Error::Code::NotFound, "no such device: " + nativeId);
@@ -90,6 +97,7 @@ class FakePal final : public pal::IDeviceEnumerator,
         std::string driver;
     };
     std::vector<SetEnabledCall> setEnabledCalls;
+    std::deque<std::optional<core::Error>> setEnabledFailures;
     std::vector<BindCall> bindCalls;
     std::vector<std::string> unbindCalls;
     std::vector<std::string> loadedModules;

@@ -1,4 +1,5 @@
 #include <cstddef>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -13,6 +14,7 @@
 #include "daemon/src/manager_adaptor.hpp"
 #include "daemon/src/polkit_authority.hpp"
 #include "devmgr/core/version.hpp"
+#include "devmgr/daemon/atomic_file.hpp"
 #include "devmgr/daemon/authority.hpp"
 #include "devmgr/daemon/enforcement_service.hpp"
 #include "devmgr/daemon/request_processor.hpp"
@@ -94,6 +96,13 @@ bool handleVersionFlag(std::span<char*> args) {
 int serve(const Options& opts) {
     using namespace devmgr;
     try {
+        daemon::StateStore store(opts.stateDir);
+        if (auto loaded = store.load(); !loaded) {
+            const auto statePath = std::filesystem::path(opts.stateDir) / "state.json";
+            spdlog::critical("cannot load {}: {}; devmgrd will not start until it is fixed",
+                             daemon::escapeForMessage(statePath.string()), loaded.error().message);
+            return 1;
+        }
         auto connection =
             opts.bus == "session"
                 ? sdbus::createSessionBusConnection(sdbus::ServiceName{platform_linux::kBusName})
@@ -102,9 +111,6 @@ int serve(const Options& opts) {
         platform_linux::LinuxCriticalityProber prober(opts.sysfsRoot, opts.mountsPath);
         platform_linux::KmodDriverManager drivers({.sysfsRoot = opts.sysfsRoot});
         platform_linux::UdevDeviceEnumerator enumerator;
-        daemon::StateStore store(opts.stateDir);
-        if (auto loaded = store.load(); !loaded)
-            spdlog::warn("state store load failed: {}", loaded.error().message);
         std::mutex applyMutex;
         auto authority = makeAuthority(opts.authority);
         daemon::JsonSnapshotStore snapshotStore(opts.stateDir + "/snapshots");

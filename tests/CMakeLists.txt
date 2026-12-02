@@ -81,6 +81,7 @@ if(DEVMGR_PLATFORM STREQUAL "linux")
         unit/test_dbus_contract.cpp
         unit/test_state_store.cpp
         unit/test_snapshot_store.cpp
+        unit/test_atomic_file.cpp
         unit/test_snapshot_service.cpp
         unit/test_kmod_driver_manager.cpp
         unit/test_kmod_error_taxonomy.cpp

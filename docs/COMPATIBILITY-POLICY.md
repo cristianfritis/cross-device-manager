@@ -153,14 +153,22 @@ Snapshot documents carry an integer `formatVersion`. The current value is
 > Readers MUST reject documents whose `formatVersion` is greater than the
 > reader's `kSnapshotFormatVersion`.
 
-Enforced at `daemon/src/snapshot_store.cpp:231`. A too-new document is surfaced
-in listings with `SnapshotHealth::Unsupported`
+Enforced in `daemon/src/snapshot_store.cpp` without integer narrowing: any
+integer greater than `kSnapshotFormatVersion` — including unsigned values above
+the signed 64-bit range — is treated as a newer format, whereas values below
+`1`, non-integer numbers, or non-numbers are treated as corrupt content and
+quarantined.
+
+A too-new document is surfaced in listings with `SnapshotHealth::Unsupported`
 (`snapshot_models.hpp:39-42`): it is **never** restored, **never** deleted, and
-its file is **left untouched**. This is deliberate — an older daemon that meets
-a newer snapshot (e.g. after a downgrade) must not corrupt or discard data it
-does not understand. Corruption is a separate axis: a content-hash mismatch
-yields `SnapshotHealth::Corrupt` and quarantines the file to
-`<name>.bad-<timestamp>` (evidence rule — never deleted).
+its file is **left untouched**. `SnapshotHealth::Unsupported` also covers
+existing snapshot files that cannot be read by the daemon (for example,
+permission denied or a non-regular file) or exceed the 1 MiB document size
+limit (`validation::kJsonMaxBytes`); those files are likewise left untouched,
+never quarantined, and the specific reason travels in the `read()` / restore
+`Io` error. Corruption is a separate axis: only bytes read in full that fail
+JSON/shape/version/content-hash validation yield `SnapshotHealth::Corrupt` and
+are quarantined to `<name>.bad-<timestamp>` (evidence rule — never deleted).
 
 ### Forward/backward guarantees
 
@@ -168,11 +176,10 @@ yields `SnapshotHealth::Corrupt` and quarantines the file to
   `SnapshotList` after a downgrade; anything beyond that (restore of a snapshot
   it wrote) is the only expectation. This is the downgrade contract the
   acceptance upgrade-matrix checks.
-- Snapshot ids are the **SHA-256 of the canonical payload serialization**, and
-  parents link snapshots into a linear history. Id-addressing is what makes
-  migration safe: re-serializing a payload under a new format yields a *new* id,
-  so migration writes new snapshots and leaves the originals in place as
-  evidence rather than mutating them.
+- **Downgrade note (0.6 compatibility):** every snapshot and `state.json` file
+  this version writes stays on format v1 and is readable by 0.6. Note that a
+  0.6 daemon quarantines unreadable or oversized snapshots and invalid
+  `state.json` files that this version leaves in place.
 
 ### Rules for bumping `formatVersion` to v2+
 

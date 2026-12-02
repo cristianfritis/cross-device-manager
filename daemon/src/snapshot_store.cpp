@@ -1,13 +1,17 @@
 #include "devmgr/daemon/snapshot_store.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
-#include <fstream>
+#include <map>
+#include <set>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
 #include <nlohmann/json.hpp>
+#include <spdlog/spdlog.h>
 
 #include "devmgr/core/sha256.hpp"
 #include "devmgr/daemon/atomic_file.hpp"
@@ -19,6 +23,34 @@ namespace fs = std::filesystem;
 using nlohmann::json;
 
 namespace {
+
+constexpr std::size_t kSnapshotIdHexLen = 64;
+constexpr std::size_t kHeadMaxBytes = 128;
+
+enum class VersionClass : std::uint8_t { Current, Future, Invalid };
+
+bool isValidSnapshotId(std::string_view text) {
+    if (text.size() != kSnapshotIdHexLen) return false;
+    return std::ranges::all_of(
+        text, [](unsigned char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+VersionClass classifyFormatVersion(const json& doc) {
+    if (!doc.is_object() || !doc.contains("formatVersion")) return VersionClass::Invalid;
+    const json& ver = doc["formatVersion"];
+    if (!ver.is_number_integer()) return VersionClass::Invalid;
+    if (ver.is_number_unsigned()) {
+        const auto v = ver.get<std::uint64_t>();
+        if (v == static_cast<std::uint64_t>(core::kSnapshotFormatVersion))
+            return VersionClass::Current;
+        return v > static_cast<std::uint64_t>(core::kSnapshotFormatVersion) ? VersionClass::Future
+                                                                            : VersionClass::Invalid;
+    }
+    const auto v = ver.get<std::int64_t>();
+    if (v == static_cast<std::int64_t>(core::kSnapshotFormatVersion)) return VersionClass::Current;
+    return v > static_cast<std::int64_t>(core::kSnapshotFormatVersion) ? VersionClass::Future
+                                                                       : VersionClass::Invalid;
+}
 
 json payloadToJson(const core::SnapshotPayload& payload) {
     json entries = json::array();
@@ -66,21 +98,34 @@ core::SnapshotMeta bestEffortMeta(const json& doc, const std::string& fallbackId
     return meta;
 }
 
-json parseFile(const fs::path& file) {  // discarded json on unreadable/invalid
-    // Size gate before the parser sees the file: a snapshot payload is a few
-    // hundred entries, so anything past the cap is corrupt or hostile and must
-    // not be allowed to drive an unbounded allocation. Oversize reads as
-    // invalid, which callers already treat as a corrupt snapshot.
-    std::error_code ec;
-    const auto size = fs::file_size(file, ec);
-    if (ec || size > validation::kJsonMaxBytes) return {json::value_t::discarded};
-    std::ifstream in(file);
-    return json::parse(in, nullptr, /*allow_exceptions=*/false);
+std::optional<std::string> recoverValidParent(const json& doc, const std::string& selfId) {
+    if (!doc.is_object()) return std::nullopt;
+    auto parent = stringField(doc, "parent");
+    if (!parent || *parent == selfId || !isValidSnapshotId(*parent)) return std::nullopt;
+    return parent;
+}
+
+json parseJsonBounded(const fs::path& file) {
+    const auto raw = readFileBounded(file, validation::kJsonMaxBytes);
+    if (raw.kind != ReadOutcome::Kind::Bytes) return {json::value_t::discarded};
+    return json::parse(raw.bytes, nullptr, /*allow_exceptions=*/false);
 }
 
 // "abc123.json" -> "abc123"; "abc123.json.bad-17..." -> "abc123".
 std::string idFromFileName(const std::string& name) {
     return name.substr(0, name.find(".json"));
+}
+
+std::string trimAsciiWhitespace(std::string_view text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t' || text.front() == '\n' ||
+                             text.front() == '\r')) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\n' ||
+                             text.back() == '\r')) {
+        text.remove_suffix(1);
+    }
+    return std::string(text);
 }
 
 // Newest first: the HEAD->parent chain is authoritative for reachable
@@ -92,8 +137,6 @@ std::vector<core::SnapshotMeta> orderNewestFirst(std::vector<core::SnapshotMeta>
     std::unordered_map<std::string, std::size_t> byId;
     for (std::size_t i = 0; i < metas.size(); ++i) byId.emplace(metas[i].id, i);
     std::unordered_set<std::string> taken;
-    // The chain walks on a plain string, not an optional: every optional deref stays guarded
-    // inside the iteration that checks it, which the analysis-gate checker requires.
     if (headId) {
         std::string id = *headId;
         while (taken.insert(id).second) {  // insert fails on revisit — cycle
@@ -115,36 +158,88 @@ std::vector<core::SnapshotMeta> orderNewestFirst(std::vector<core::SnapshotMeta>
     return ordered;
 }
 
-// Quarantines <dir>/<name> and returns the Io error naming the evidence file.
-// name is always snapshotFileName(id) at every call site — not swappable in practice.
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-tl::unexpected<core::Error> quarantineAndFail(const fs::path& dir, const std::string& id,
-                                              const std::string& name, const std::string& what) {
-    const auto bad = quarantineFile(dir, name);
-    return core::makeError(core::Error::Code::Io,
-                           "snapshot " + id + " " + what + ", quarantined as " + bad);
+core::Result<std::string> serializeBoundedDoc(const json& doc) {
+    std::string text;
+    try {
+        text = doc.dump(2);
+    } catch (const nlohmann::json::type_error&) {
+        return core::makeError(core::Error::Code::Io, "snapshot payload is not valid UTF-8");
+    }
+    if (text.size() > validation::kJsonMaxBytes) {
+        return core::makeError(core::Error::Code::Io,
+                               "snapshot would be " + std::to_string(text.size()) +
+                                   " bytes; limit " + std::to_string(validation::kJsonMaxBytes));
+    }
+    return text;
 }
 
-// <id>.json is absent: either it was quarantined earlier (corrupt story) or
-// the id is simply unknown.
-// name is always snapshotFileName(id) at every call site — not swappable in practice.
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-tl::unexpected<core::Error> missingSnapshotError(const fs::path& dir, const std::string& id,
-                                                 const std::string& name) {
-    std::error_code ec;
-    const std::string badPrefix = name + ".bad-";
-    std::string quarantined;
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        auto other = entry.path().filename().string();
-        if (other.starts_with(badPrefix)) {
-            quarantined = std::move(other);
-            break;
+json makeSnapshotDoc(const std::string& id, const std::optional<std::string>& parent,
+                     std::int64_t createdAtUtc, core::SnapshotTrigger trigger,
+                     const core::SnapshotReason& reason, const json& payloadJson) {
+    return json{{"formatVersion", core::kSnapshotFormatVersion},
+                {"id", id},
+                {"parent", parent ? json(*parent) : json(nullptr)},
+                {"createdAtUtc", createdAtUtc},
+                {"trigger", core::to_string(trigger)},
+                {"reason", {{"verb", reason.verb}, {"subject", reason.subject}}},
+                {"payload", payloadJson}};
+}
+
+core::Result<void> checkWriteOutcome(const WriteOutcome& w, const std::string& id) {
+    if (w.kind == WriteOutcome::Kind::Durable) return {};
+    if (w.kind == WriteOutcome::Kind::NotWritten) return tl::unexpected(w.error);
+    return core::makeError(core::Error::Code::Io,
+                           "snapshot " + core::snapshotShortId(id) +
+                               " written, but its durability is not confirmed (" + w.error.message +
+                               "); mutation refused");
+}
+
+struct ParsedStoreNames {
+    std::vector<std::string> jsonIds;
+    std::map<std::string, std::vector<std::string>> badById;
+};
+
+ParsedStoreNames collectStoreNames(const std::vector<std::string>& names) {
+    ParsedStoreNames parsed;
+    for (const auto& name : names) {
+        if (name == "HEAD" || name.ends_with(".tmp")) continue;
+        if (name.find(".bad-") != std::string::npos) {
+            parsed.badById[idFromFileName(name)].push_back(name);
+            continue;
+        }
+        if (name.ends_with(".json")) {
+            std::string id = idFromFileName(name);
+            if (!id.empty()) parsed.jsonIds.push_back(std::move(id));
         }
     }
-    if (!quarantined.empty())
-        return core::makeError(core::Error::Code::Io,
-                               "snapshot " + id + " is corrupt, quarantined as " + quarantined);
-    return core::makeError(core::Error::Code::NotFound, "no snapshot " + id);
+    return parsed;
+}
+
+core::Result<void> reuseOrPromoteHealthy(const std::string& dir, const std::string& id,
+                                         const core::SnapshotMeta& meta,
+                                         core::SnapshotTrigger trigger,
+                                         const core::SnapshotReason& reason,
+                                         const json& payloadJson) {
+    if (auto synced = syncFileAndDir(dir, snapshotFileName(id)); !synced) return synced;
+    if (trigger == core::SnapshotTrigger::Manual && meta.trigger == core::SnapshotTrigger::Auto) {
+        const core::SnapshotReason promotedReason{.verb = "", .subject = reason.subject};
+        auto docText = serializeBoundedDoc(makeSnapshotDoc(meta.id, meta.parent, meta.createdAtUtc,
+                                                           core::SnapshotTrigger::Manual,
+                                                           promotedReason, payloadJson));
+        if (!docText) return tl::unexpected(docText.error());
+        return checkWriteOutcome(atomicWriteFile(dir, snapshotFileName(id), *docText), id);
+    }
+    return {};
+}
+
+core::Result<void> writeSnapshotDoc(const std::string& dir, const std::string& id,
+                                    const std::optional<std::string>& parent,
+                                    std::int64_t createdAtUtc, core::SnapshotTrigger trigger,
+                                    const core::SnapshotReason& reason, const json& payloadJson) {
+    auto docText = serializeBoundedDoc(
+        makeSnapshotDoc(id, parent, createdAtUtc, trigger, reason, payloadJson));
+    if (!docText) return tl::unexpected(docText.error());
+    return checkWriteOutcome(atomicWriteFile(dir, snapshotFileName(id), *docText), id);
 }
 
 }  // namespace
@@ -153,13 +248,26 @@ JsonSnapshotStore::JsonSnapshotStore(std::string dirPath) : dir_(std::move(dirPa
 
 core::Result<std::optional<std::string>> JsonSnapshotStore::headLocked() const {
     const fs::path file = fs::path(dir_) / "HEAD";
-    std::error_code ec;
-    if (!fs::exists(file, ec)) return std::optional<std::string>{};
-    std::ifstream in(file);
-    std::string id;
-    in >> id;  // single token; trims whitespace/newline
-    if (id.empty()) return std::optional<std::string>{};
-    return std::optional<std::string>{std::move(id)};
+    const auto raw = readFileBounded(file, kHeadMaxBytes);
+    if (raw.kind == ReadOutcome::Kind::Absent) return std::optional<std::string>{};
+    if (raw.kind == ReadOutcome::Kind::Failed) {
+        const std::string msg =
+            raw.err != 0 ? ioFailureText("read HEAD", file, raw.err)
+                         : "read HEAD " + escapeForMessage(file.string()) + ": " + raw.detail;
+        return tl::unexpected(core::Error{core::Error::Code::Io, msg});
+    }
+    if (raw.kind == ReadOutcome::Kind::TooLarge) {
+        return core::makeError(core::Error::Code::Io,
+                               "read HEAD " + escapeForMessage(file.string()) + " " + raw.detail);
+    }
+    std::string trimmed = trimAsciiWhitespace(raw.bytes);
+    if (trimmed.empty()) return std::optional<std::string>{};
+    if (!isValidSnapshotId(trimmed)) {
+        spdlog::warn("ignoring non-id HEAD at {} ({} bytes)", escapeForMessage(file.string()),
+                     trimmed.size());
+        return std::optional<std::string>{};
+    }
+    return std::optional<std::string>{std::move(trimmed)};
 }
 
 core::Result<std::optional<std::string>> JsonSnapshotStore::head() {
@@ -167,51 +275,160 @@ core::Result<std::optional<std::string>> JsonSnapshotStore::head() {
     return headLocked();
 }
 
+JsonSnapshotStore::ReadResult JsonSnapshotStore::readMissingLocked(const std::string& id) const {
+    const auto listing = listDirectory(dir_);
+    if (listing.kind == DirListing::Kind::Failed) {
+        return {core::makeError(core::Error::Code::Io,
+                                ioFailureText("list snapshots", dir_, listing.err)),
+                ReadResult::Disposition::Untouched, std::nullopt, std::nullopt};
+    }
+    const std::string badPrefix = snapshotFileName(id) + ".bad-";
+    for (const auto& other : listing.names) {
+        if (other.starts_with(badPrefix)) {
+            std::string msg = "snapshot ";
+            msg += id;
+            msg += " is corrupt, quarantined as ";
+            msg += other;
+            return {core::makeError(core::Error::Code::Io, std::move(msg)),
+                    ReadResult::Disposition::Absent, std::nullopt, std::nullopt};
+        }
+    }
+    return {core::makeError(core::Error::Code::NotFound, "no snapshot " + id),
+            ReadResult::Disposition::Absent, std::nullopt, std::nullopt};
+}
+
+JsonSnapshotStore::ReadResult JsonSnapshotStore::quarantineInvalidLocked(
+    const std::string& id, const char* what, core::SnapshotMeta fallbackMeta,
+    const std::optional<std::string>& recoveredParent) const {
+    const auto q = quarantineFile(dir_, snapshotFileName(id));
+    if (!q) {
+        fallbackMeta.health = core::SnapshotHealth::Unsupported;
+        std::string msg = "snapshot ";
+        msg += id;
+        msg += ' ';
+        msg += what;
+        msg += " and quarantine failed (";
+        msg += q.error().message;
+        msg += ')';
+        return {core::makeError(core::Error::Code::Io, std::move(msg)),
+                ReadResult::Disposition::Untouched, recoveredParent, std::move(fallbackMeta)};
+    }
+    std::string msg = "snapshot ";
+    msg += id;
+    msg += ' ';
+    msg += what;
+    msg += ", quarantined as ";
+    msg += *q;
+    return {core::makeError(core::Error::Code::Io, std::move(msg)),
+            ReadResult::Disposition::Quarantined, recoveredParent, std::nullopt};
+}
+
+JsonSnapshotStore::ReadResult JsonSnapshotStore::readLocked(const std::string& id) {
+    const std::string name = snapshotFileName(id);
+    const fs::path file = fs::path(dir_) / name;
+    const auto raw = readFileBounded(file, validation::kJsonMaxBytes);
+    if (raw.kind == ReadOutcome::Kind::Absent) return readMissingLocked(id);
+    if (raw.kind == ReadOutcome::Kind::Failed || raw.kind == ReadOutcome::Kind::TooLarge) {
+        core::SnapshotMeta meta = bestEffortMeta(json(), id);
+        meta.health = core::SnapshotHealth::Unsupported;
+        const std::string msg =
+            (raw.kind == ReadOutcome::Kind::Failed && raw.err != 0)
+                ? ioFailureText("read snapshot", file, raw.err)
+                : "read snapshot " + escapeForMessage(file.string()) + ": " + raw.detail;
+        return {core::makeError(core::Error::Code::Io, msg), ReadResult::Disposition::Untouched,
+                std::nullopt, meta};
+    }
+
+    const json doc = json::parse(raw.bytes, nullptr, /*allow_exceptions=*/false);
+    const auto recoveredParent = recoverValidParent(doc, id);
+    const VersionClass verClass = classifyFormatVersion(doc);
+    if (verClass == VersionClass::Future) {
+        core::SnapshotMeta meta = bestEffortMeta(doc, id);
+        meta.health = core::SnapshotHealth::Unsupported;
+        return {core::makeError(core::Error::Code::Unsupported,
+                                "snapshot " + id + " has a newer formatVersion; not touching it"),
+                ReadResult::Disposition::Untouched, recoveredParent, meta};
+    }
+    if (verClass == VersionClass::Invalid)
+        return quarantineInvalidLocked(id, "is corrupt", bestEffortMeta(doc, id), recoveredParent);
+
+    core::Snapshot snap;
+    try {
+        snap.payload = payloadFromJson(doc.at("payload"));
+        snap.meta = bestEffortMeta(doc, id);
+    } catch (const nlohmann::json::exception&) {
+        return quarantineInvalidLocked(id, "is corrupt", bestEffortMeta(doc, id), recoveredParent);
+    }
+    if (core::sha256Hex(canonicalPayload(snap.payload)) != id || snap.meta.id != id)
+        return quarantineInvalidLocked(id, "failed its integrity check", bestEffortMeta(doc, id),
+                                       recoveredParent);
+    snap.meta.health = core::SnapshotHealth::Ok;
+    snap.meta.entryCount = snap.payload.entries.size();
+    snap.meta.modprobeFileCount = snap.payload.modprobeFiles.size();
+    return {std::move(snap), ReadResult::Disposition::Healthy, recoveredParent, std::nullopt};
+}
+
 core::Result<std::string> JsonSnapshotStore::put(const core::SnapshotPayload& payload,
                                                  core::SnapshotTrigger trigger,
                                                  const core::SnapshotReason& reason,
-                                                 std::int64_t createdAtUtc) {
+                                                 std::int64_t createdAtUtc,
+                                                 const std::set<std::string>& protectedIds) {
     const std::scoped_lock<std::mutex> lock(mutex_);
-    std::string id = core::sha256Hex(canonicalPayload(payload));
+    json payloadJson;
+    std::string canonical;
+    try {
+        payloadJson = payloadToJson(payload);
+        canonical = payloadJson.dump();
+    } catch (const nlohmann::json::type_error&) {
+        return core::makeError(core::Error::Code::Io, "snapshot payload is not valid UTF-8");
+    }
+    std::string id = core::sha256Hex(canonical);
+
     auto headId = headLocked();
     if (!headId) return tl::unexpected(headId.error());
-    // Local ref: one deref through the expected, so the optional-access check
-    // can track the check-then-use (house pattern, Phase 7 review).
     const std::optional<std::string>& headOpt = *headId;
-    // Hash-dedupe: unchanged state is free — no new file, existing id reported.
-    if (headOpt && *headOpt == id) return id;
 
-    std::error_code ec;
-    const bool exists = fs::exists(fs::path(dir_) / snapshotFileName(id), ec);
-    if (!exists) {
-        // Content-addressed files are immutable once written: if this payload
-        // was seen before (state returned to an earlier content), the old
-        // file keeps its original parent/metadata and only HEAD moves.
-        json doc{{"formatVersion", core::kSnapshotFormatVersion},
-                 {"id", id},
-                 {"parent", headOpt ? json(*headOpt) : json(nullptr)},
-                 {"createdAtUtc", createdAtUtc},
-                 {"trigger", core::to_string(trigger)},
-                 {"reason", {{"verb", reason.verb}, {"subject", reason.subject}}},
-                 {"payload", payloadToJson(payload)}};
-        if (auto w = atomicWriteFile(dir_, snapshotFileName(id), doc.dump(2)); !w)
+    if (auto preSize = serializeBoundedDoc(
+            makeSnapshotDoc(id, std::nullopt, createdAtUtc, trigger, reason, payloadJson));
+        !preSize)
+        return tl::unexpected(preSize.error());
+
+    ReadResult existing = readLocked(id);
+    if (existing.disposition == ReadResult::Disposition::Untouched)
+        return tl::unexpected(existing.snap.error());
+
+    const bool wroteNewFile = existing.disposition != ReadResult::Disposition::Healthy;
+    const auto parent = (headOpt && *headOpt == id) ? existing.recoveredParent : headOpt;
+    core::Result<void> bodyRes =
+        wroteNewFile
+            ? writeSnapshotDoc(dir_, id, parent, createdAtUtc, trigger, reason, payloadJson)
+            : reuseOrPromoteHealthy(dir_, id, existing.snap->meta, trigger, reason, payloadJson);
+    if (!bodyRes) return tl::unexpected(bodyRes.error());
+
+    if (!headOpt || *headOpt != id) {
+        if (auto w = checkWriteOutcome(atomicWriteFile(dir_, "HEAD", id + "\n"), id); !w)
             return tl::unexpected(w.error());
     }
-    if (headOpt != id) {
-        if (auto w = atomicWriteFile(dir_, "HEAD", id + "\n"); !w) return tl::unexpected(w.error());
+    if (wroteNewFile) {
+        std::set<std::string> keep = protectedIds;
+        keep.insert(id);
+        pruneLocked(keep);
     }
-    if (!exists) pruneLocked();  // only a new file can push the auto count past the cap
     return id;
 }
 
-void JsonSnapshotStore::pruneLocked() {
+void JsonSnapshotStore::pruneLocked(const std::set<std::string>& keep) {
     auto headId = headLocked();
-    auto ordered = orderNewestFirst(scanLocked(), headId ? *headId : std::optional<std::string>{});
+    if (!headId) return;
+    auto metas = scanLocked();
+    if (!metas) return;
+    auto ordered = orderNewestFirst(std::move(*metas), *headId);
     std::size_t autosSeen = 0;
     for (const auto& m : ordered) {
         if (m.health != core::SnapshotHealth::Ok || m.trigger != core::SnapshotTrigger::Auto)
             continue;  // manual snapshots exempt; corrupt/unsupported never auto-deleted
         if (++autosSeen <= kKeepAutoSnapshots) continue;
+        if (keep.contains(m.id)) continue;
         // Deleting the parent of the oldest survivor leaves a dangling parent
         // id; list() tolerates that by design.
         std::error_code ec;
@@ -219,67 +436,44 @@ void JsonSnapshotStore::pruneLocked() {
     }
 }
 
-core::Result<core::Snapshot> JsonSnapshotStore::readLocked(const std::string& id) {
-    const std::string name = snapshotFileName(id);
-    const fs::path file = fs::path(dir_) / name;
-    std::error_code ec;
-    if (!fs::exists(file, ec)) return missingSnapshotError(fs::path(dir_), id, name);
-    const json doc = parseFile(file);
-    if (doc.is_discarded() || !doc.is_object() || !doc.contains("formatVersion") ||
-        !doc["formatVersion"].is_number_integer())
-        return quarantineAndFail(fs::path(dir_), id, name, "is corrupt");
-    if (doc["formatVersion"].get<int>() > core::kSnapshotFormatVersion)
-        return core::makeError(core::Error::Code::Unsupported,
-                               "snapshot " + id + " has a newer formatVersion; not touching it");
-    core::Snapshot snap;
-    try {
-        snap.payload = payloadFromJson(doc.at("payload"));
-        snap.meta = bestEffortMeta(doc, id);
-    } catch (const nlohmann::json::exception&) {
-        return quarantineAndFail(fs::path(dir_), id, name, "is corrupt");
-    }
-    if (core::sha256Hex(canonicalPayload(snap.payload)) != id || snap.meta.id != id)
-        return quarantineAndFail(fs::path(dir_), id, name, "failed its integrity check");
-    snap.meta.health = core::SnapshotHealth::Ok;
-    snap.meta.entryCount = snap.payload.entries.size();
-    snap.meta.modprobeFileCount = snap.payload.modprobeFiles.size();
-    return snap;
-}
-
 core::Result<core::Snapshot> JsonSnapshotStore::read(const std::string& id) {
     const std::scoped_lock<std::mutex> lock(mutex_);
-    return readLocked(id);
+    return readLocked(id).snap;
 }
 
-std::vector<core::SnapshotMeta> JsonSnapshotStore::scanLocked() {
+core::Result<std::vector<core::SnapshotMeta>> JsonSnapshotStore::scanLocked() {
+    const auto listing = listDirectory(dir_);
+    if (listing.kind == DirListing::Kind::Absent) return std::vector<core::SnapshotMeta>{};
+    if (listing.kind == DirListing::Kind::Failed) {
+        return core::makeError(core::Error::Code::Io,
+                               ioFailureText("list snapshots", dir_, listing.err));
+    }
+
+    const ParsedStoreNames parsed = collectStoreNames(listing.names);
     std::vector<core::SnapshotMeta> metas;
-    std::error_code ec;
-    std::vector<std::string> names;
-    for (const auto& entry : fs::directory_iterator(dir_, ec))
-        names.push_back(entry.path().filename().string());
-    for (const auto& name : names) {
-        if (name == "HEAD" || name.ends_with(".tmp")) continue;
-        if (name.find(".bad-") != std::string::npos) {
-            auto meta = bestEffortMeta(parseFile(fs::path(dir_) / name), idFromFileName(name));
-            meta.health = core::SnapshotHealth::Corrupt;
-            metas.push_back(std::move(meta));
-            continue;
-        }
-        if (!name.ends_with(".json")) continue;
-        metas.push_back(scanOneLocked(idFromFileName(name)));
+    std::unordered_set<std::string> handledIds;
+    for (const auto& id : parsed.jsonIds) {
+        handledIds.insert(id);
+        metas.push_back(scanOneLocked(id));
+    }
+    for (const auto& [id, badNames] : parsed.badById) {
+        if (handledIds.contains(id)) continue;
+        auto meta = bestEffortMeta(parseJsonBounded(fs::path(dir_) / badNames.front()), id);
+        meta.health = core::SnapshotHealth::Corrupt;
+        metas.push_back(std::move(meta));
     }
     return metas;
 }
 
 core::SnapshotMeta JsonSnapshotStore::scanOneLocked(const std::string& id) {
-    auto snap = readLocked(id);  // verifies hash; quarantines on mismatch
-    if (snap) return snap->meta;
-    if (snap.error().code == core::Error::Code::Unsupported) {
-        auto meta = bestEffortMeta(parseFile(fs::path(dir_) / snapshotFileName(id)), id);
+    ReadResult res = readLocked(id);
+    if (res.snap) return res.snap->meta;
+    if (res.disposition == ReadResult::Disposition::Untouched) {
+        if (res.untouchedMeta) return *res.untouchedMeta;
+        auto meta = bestEffortMeta(json(), id);
         meta.health = core::SnapshotHealth::Unsupported;
         return meta;
     }
-    // readLocked already quarantined the file; surface it as corrupt.
     auto meta = bestEffortMeta(json(), id);
     meta.health = core::SnapshotHealth::Corrupt;
     return meta;
@@ -288,22 +482,23 @@ core::SnapshotMeta JsonSnapshotStore::scanOneLocked(const std::string& id) {
 core::Result<std::vector<core::SnapshotMeta>> JsonSnapshotStore::list() {
     const std::scoped_lock<std::mutex> lock(mutex_);
     auto metas = scanLocked();
+    if (!metas) return tl::unexpected(metas.error());
     auto headId = headLocked();
-    return orderNewestFirst(std::move(metas), headId ? *headId : std::optional<std::string>{});
+    if (!headId) return tl::unexpected(headId.error());
+    return orderNewestFirst(std::move(*metas), *headId);
 }
 
 core::Result<void> JsonSnapshotStore::remove(const std::string& id) {
     const std::scoped_lock<std::mutex> lock(mutex_);
-    auto snap = readLocked(id);  // NotFound / corrupt-quarantine / Unsupported all refuse here
-    if (!snap) return tl::unexpected(snap.error());
+    ReadResult res = readLocked(id);
+    if (!res.snap) return tl::unexpected(res.snap.error());
     auto headId = headLocked();
     if (!headId) return tl::unexpected(headId.error());
-    const std::optional<std::string>& headOpt = *headId;  // one deref (see put())
+    const std::optional<std::string>& headOpt = *headId;
     if (headOpt && *headOpt == id) {
-        // Move HEAD to the parent BEFORE deleting: a crash in between leaves
-        // an orphaned-but-listed file, never a HEAD naming a missing one.
-        const std::string next = snap->meta.parent.value_or("");
-        if (auto w = atomicWriteFile(dir_, "HEAD", next.empty() ? "" : next + "\n"); !w) return w;
+        const std::string next = res.snap->meta.parent.value_or("");
+        if (auto w = atomicWriteFile(dir_, "HEAD", next.empty() ? "" : next + "\n").toResult(); !w)
+            return w;
     }
     std::error_code ec;
     fs::remove(fs::path(dir_) / snapshotFileName(id), ec);

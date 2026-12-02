@@ -262,7 +262,7 @@ TEST_F(RequestProcessorTest, DisableWithAuthorizedMechanismPersistsToo) {
     EXPECT_EQ(store_->entries()[0].mechanism, "authorized");
 }
 
-TEST_F(RequestProcessorTest, EnableDeletesEntryThenRebindsWithStoredHint) {
+TEST_F(RequestProcessorTest, EnableRebindsWithStoredHintThenDeletesEntry) {
     pal_.unboundDriverResult = std::optional<std::string>{"virtio-pci"};
     ASSERT_TRUE(processor().setDeviceEnabled(":1.7", devicePath_, false).has_value());
     ASSERT_TRUE(processor().setDeviceEnabled(":1.7", devicePath_, true).has_value());
@@ -611,5 +611,101 @@ TEST_F(RequestProcessorTest, SnapshotDiffTakesNoSnapshotAndChangesNoState) {
     auto metas = p.snapshotList();
     ASSERT_TRUE(metas.has_value());
     EXPECT_EQ(metas->size(), 1u);  // a read verb never creates a safety snapshot
+    EXPECT_TRUE(store_->entries().empty());
+}
+
+TEST_F(RequestProcessorTest, DisableRollsBackHardwareWhenStateWriteFails) {
+    auto p = processor();
+    // Create an initial snapshot matching the clean pre-disable state so
+    // snapshotBefore deduplicates and we reach the state.json write.
+    ASSERT_TRUE(p.snapshotCreate(":1.9", "clean").has_value());
+    fs::create_directories(root_ / "state/state.json.tmp");
+    pal_.unboundDriverResult = std::optional<std::string>{"usbhid"};
+
+    auto r = p.setDeviceEnabled(":1.9", devicePath_, false);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, Error::Code::Io);
+    EXPECT_NE(r.error().message.find("re-enabled"), std::string::npos);
+    ASSERT_EQ(pal_.setEnabledCalls.size(), 2u);
+    EXPECT_FALSE(pal_.setEnabledCalls[0].enabled);
+    EXPECT_TRUE(pal_.setEnabledCalls[1].enabled);
+    EXPECT_EQ(pal_.setEnabledCalls[1].hint, "usbhid");
+    EXPECT_TRUE(store_->entries().empty());
+}
+
+TEST_F(RequestProcessorTest, DisableRollbackDoubleFailureReportsBothErrors) {
+    auto p = processor();
+    ASSERT_TRUE(p.snapshotCreate(":1.9", "clean").has_value());
+    fs::create_directories(root_ / "state/state.json.tmp");
+    pal_.unboundDriverResult = std::optional<std::string>{"usbhid"};
+    pal_.setEnabledFailures.push_back(std::nullopt);
+    pal_.setEnabledFailures.push_back(core::Error{Error::Code::Io, "rebind EIO"});
+
+    auto r = p.setDeviceEnabled(":1.9", devicePath_, false);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, Error::Code::Io);
+    EXPECT_NE(r.error().message.find("rebind EIO"), std::string::npos);
+    EXPECT_NE(r.error().message.find("disabled and not recorded"), std::string::npos);
+    EXPECT_TRUE(store_->entries().empty());
+}
+
+TEST_F(RequestProcessorTest, EnableFailureKeepsStateEntry) {
+    auto p = processor();
+    ASSERT_TRUE(p.setDeviceEnabled(":1.9", devicePath_, false).has_value());
+    ASSERT_EQ(store_->entries().size(), 1u);
+
+    pal_.setEnabledFailures.push_back(core::Error{Error::Code::Io, "sysfs error"});
+    auto r = p.setDeviceEnabled(":1.9", devicePath_, true);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, Error::Code::Io);
+    EXPECT_EQ(store_->entries().size(), 1u);
+}
+
+TEST_F(RequestProcessorTest, EnableLeavesDeviceEnabledWhenStateRemovalFails) {
+    auto p = processor();
+    ASSERT_TRUE(p.setDeviceEnabled(":1.9", devicePath_, false).has_value());
+    ASSERT_TRUE(p.snapshotCreate(":1.9", "disabled-era").has_value());
+    fs::create_directories(root_ / "state/state.json.tmp");
+
+    auto r = p.setDeviceEnabled(":1.9", devicePath_, true);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, Error::Code::Io);
+    EXPECT_NE(r.error().message.find("next hotplug or restart"), std::string::npos);
+    EXPECT_TRUE(pal_.enabled(devicePath_));
+    EXPECT_EQ(store_->entries().size(), 1u);
+}
+
+TEST_F(RequestProcessorTest, DisableRefusesNonUtf8DeviceSerialBeforeTouchingController) {
+    const fs::path badDev = root_ / "devices/pci0000:00/usb1/1-9";
+    fs::create_directories(badDev);
+    const std::string badPath = fs::weakly_canonical(badDev).string();
+    core::Device d;
+    d.nativeId = badPath;
+    d.bus = core::BusType::Usb;
+    d.vendorId = "1d6b";
+    d.productId = "0002";
+    d.serial = std::string("BAD\xffSER", 7);
+    pal_.seedDevice(d);
+
+    auto p = processor();
+    auto r = p.setDeviceEnabled(":1.9", badPath, false);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, Error::Code::Io);
+    EXPECT_NE(r.error().message.find("\\xff"), std::string::npos);
+    EXPECT_NE(r.error().message.find(badPath), std::string::npos);
+    EXPECT_TRUE(pal_.setEnabledCalls.empty());
+    EXPECT_TRUE(store_->entries().empty());
+}
+
+TEST_F(RequestProcessorTest, NonUtf8ModprobeFileRefusesDisableBeforeTouchingController) {
+    fs::create_directories(root_ / "modprobe.d");
+    std::ofstream(root_ / "modprobe.d/devmgr-bad.conf", std::ios::binary) << "caf\xe9\n";
+
+    auto p = processor();
+    auto r = p.setDeviceEnabled(":1.9", devicePath_, false);
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, Error::Code::Io);
+    EXPECT_NE(r.error().message.find("devmgr-bad.conf"), std::string::npos);
+    EXPECT_TRUE(pal_.setEnabledCalls.empty());
     EXPECT_TRUE(store_->entries().empty());
 }

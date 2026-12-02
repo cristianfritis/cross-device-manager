@@ -18,6 +18,10 @@ each step, plus how to report anything that doesn't match.
   removed blacklist takes effect on the next boot or device hotplug.
 - **Firmware is never rolled back.** Snapshots do not capture firmware; a
   firmware update is permanent as far as devmgr is concerned.
+- **Snapshots taken by earlier versions.** Restoring a snapshot captured by an
+  earlier build can empty or delete a `devmgr-*.conf` file that was unreadable
+  when that snapshot was created; check the restore outcome and undo using the
+  safety snapshot id it prints.
 - Run the GUI/TUI from a **graphical session** — the polkit password prompt
   needs a desktop agent. The first privileged action prompts; the grant is
   cached for ~5 minutes.
