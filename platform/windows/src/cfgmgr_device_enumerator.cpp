@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "cfgmgr_parent_reader.hpp"
 #include "devmgr/platform/windows/windows_device_mapper.hpp"
 #include "windows_text.hpp"
 
@@ -146,7 +147,8 @@ std::optional<DevnodeFacts> readDevnodeFacts(const std::string& instanceId) {
     if (wide.empty()) return std::nullopt;
     DEVINST devInst = 0;
     if (!locate(wide, devInst)) return std::nullopt;
-    return factsFor(devInst, instanceId);
+    return detail::populateParentAndFinalize(devInst, factsFor(devInst, instanceId),
+                                             detail::liveCfgMgrParentApi());
 }
 
 core::Result<std::vector<core::Device>> CfgMgrDeviceEnumerator::enumerate() {
@@ -177,6 +179,7 @@ core::Result<std::vector<core::Device>> CfgMgrDeviceEnumerator::enumerate() {
         return core::makeError(core::Error::Code::Io,
                                "CM_Get_Device_ID_ListW kept growing; device list is unstable");
 
+    const auto parentApi = detail::liveCfgMgrParentApi();
     std::vector<core::Device> out;
     for (const wchar_t* id = buffer.data(); *id != L'\0'; id += std::wcslen(id) + 1) {
         const std::wstring wide(id);
@@ -193,7 +196,7 @@ core::Result<std::vector<core::Device>> CfgMgrDeviceEnumerator::enumerate() {
             out.push_back(std::move(bad));
             continue;
         }
-        out.push_back(mapDevice(factsFor(devInst, instanceId)));
+        detail::appendMappedDevnode(out, devInst, factsFor(devInst, instanceId), parentApi);
     }
     return out;
 }

@@ -23,6 +23,7 @@
 
 class QAction;
 class QCloseEvent;
+class QComboBox;
 class QLabel;
 class QLineEdit;
 class QListView;
@@ -79,6 +80,7 @@ class MainWindow final : public QMainWindow {
     QListView* listView() const { return listView_; }
     QTreeWidget* detailTree() const { return detailTree_; }
     QLineEdit* filterEdit() const { return filterEdit_; }
+    QComboBox* viewCombo() const { return viewCombo_; }
     QAction* refreshAction() const { return refreshAction_; }
     QAction* toggleAction() const { return toggleAction_; }
     QTabWidget* tabs() const { return tabs_; }
@@ -190,6 +192,7 @@ class MainWindow final : public QMainWindow {
     DeviceListModel* model_ = nullptr;  // Qt-parented to this window
     QListView* listView_ = nullptr;
     QLineEdit* filterEdit_ = nullptr;
+    QComboBox* viewCombo_ = nullptr;
     QTreeWidget* detailTree_ = nullptr;
     QAction* refreshAction_ = nullptr;
     QAction* toggleAction_ = nullptr;

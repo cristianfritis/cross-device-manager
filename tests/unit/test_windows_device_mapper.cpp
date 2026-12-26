@@ -263,4 +263,34 @@ TEST(WindowsDeviceMapperTest, SymbolicLinkIdentityMatchesTheEnumeratedIdentity) 
     EXPECT_EQ(deviceIdFor(fromLink).value, enumerated.id.value);
 }
 
+// ---- Checkpoint 5.1: best-effort Windows parent identity mapping -----------
+
+TEST(WindowsDeviceMapperTest, MapsPresentParentUsingSameDeviceIdDerivation) {
+    auto parentFacts = mouseFixture();
+    parentFacts.instanceId = R"(USB\VID_046D&PID_C52B\5&1234ABCD&0&2)";
+    parentFacts.service = "usbccgp";
+
+    auto childFacts = mouseFixture();
+    childFacts.instanceId = R"(USB\VID_046D&PID_C52B&MI_00\6&9999&0&0000)";
+    childFacts.friendlyName = "HID Interface";
+    childFacts.service = "HidUsb";
+    childFacts.parentInstanceId = R"(usb\vid_046d&pid_c52b\5&1234abcd&0&2)";  // mixed case
+
+    const auto parent = mapDevice(parentFacts);
+    const auto child = mapDevice(childFacts);
+    ASSERT_TRUE(child.parent.has_value());
+    EXPECT_EQ(child.parent->value, parent.id.value);
+    EXPECT_EQ(child.parent->value, deviceIdFor(parentFacts.instanceId).value);
+}
+
+TEST(WindowsDeviceMapperTest, AbsentParentAndRemovalMappingLeaveParentUnset) {
+    auto facts = mouseFixture();
+    facts.parentInstanceId.clear();
+    EXPECT_FALSE(mapDevice(facts).parent.has_value());
+
+    const auto removed = mapKnownOnlyByInstanceId(facts.instanceId);
+    EXPECT_FALSE(removed.parent.has_value());
+    EXPECT_EQ(removed.status, DeviceStatus::Unknown);
+}
+
 }  // namespace

@@ -30,4 +30,12 @@ inline FilterKeyAction routeFilterKey(bool filterFocused, const ftxui::Event& ev
     return FilterKeyAction::PassToInput;
 }
 
+// Pure decision for the Devices-only 'v' view toggle (tui-presentation spec).
+// Evaluated AFTER routeFilterKey() so a focused filter Input always receives
+// literal 'v' as text. Fires only on the Devices tab (activeTab == 0) while
+// the device list owns focus.
+inline bool shouldToggleDeviceView(int activeTab, bool listFocused, const ftxui::Event& event) {
+    return activeTab == 0 && listFocused && event == ftxui::Event::Character('v');
+}
+
 }  // namespace devmgr::tui::nav

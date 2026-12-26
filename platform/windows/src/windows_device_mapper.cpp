@@ -101,6 +101,7 @@ core::Device mapDevice(const DevnodeFacts& facts) {
     device.id = deviceIdFor(facts.instanceId);
     device.bus = busForInstanceId(facts.instanceId);
     device.nativeId = facts.instanceId;  // verbatim, always
+    if (!facts.parentInstanceId.empty()) device.parent = deviceIdFor(facts.parentInstanceId);
     device.name = !facts.friendlyName.empty() ? facts.friendlyName : facts.deviceDesc;
     // The first hardware identifier is the most specific one, which is the one
     // a driver database is keyed by — the same role MODALIAS plays on Linux.

@@ -1,13 +1,23 @@
 P: /devices/pci0000:00/0000:00:14.0/usb1/1-1
 E: SUBSYSTEM=usb
 E: DEVTYPE=usb_device
+E: DRIVER=usb
 E: ID_VENDOR_ID=1d6b
 E: ID_MODEL_ID=0002
 E: ID_MODEL_FROM_DATABASE=Fixture Root Hub
 E: MODALIAS=usb:v1D6Bp0002d0001
+L: driver=../../../../../bus/usb/drivers/usb
 A: idVendor=1d6b
 A: idProduct=0002
 A: authorized=1
+
+P: /devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1:1.0
+E: SUBSYSTEM=usb
+E: DEVTYPE=usb_interface
+E: DRIVER=usbhid
+E: ID_MODEL_FROM_DATABASE=Fixture HID Interface
+E: MODALIAS=usb:v1D6Bp0002d0001dc00dsc00dp00ic03isc01ip01in00
+L: driver=../../../../../../bus/usb/drivers/usbhid
 
 P: /devices/pci0000:00/0000:00:14.0/usb1/1-2
 E: SUBSYSTEM=usb

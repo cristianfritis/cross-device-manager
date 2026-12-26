@@ -55,4 +55,21 @@ std::string deviceListToJson(const std::vector<Device>& devices) {
     return array.dump(2);
 }
 
+std::string deviceGroupsToJson(std::span<const Device> devices,
+                               std::span<const DeviceGroup> groups) {
+    auto array = nlohmann::ordered_json::array();
+    for (const auto& group : groups) {
+        auto groupDevices = nlohmann::ordered_json::array();
+        for (const auto& row : group.rows) {
+            if (row.deviceIndex < devices.size())
+                groupDevices.push_back(toObject(devices[row.deviceIndex]));
+        }
+        nlohmann::ordered_json entry;
+        entry["group"] = group.heading;
+        entry["devices"] = std::move(groupDevices);
+        array.push_back(std::move(entry));
+    }
+    return array.dump(2);
+}
+
 }  // namespace devmgr::core

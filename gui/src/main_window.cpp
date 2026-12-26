@@ -12,6 +12,7 @@
 #include <QAction>
 #include <QCloseEvent>
 #include <QColor>
+#include <QComboBox>
 #include <QFont>
 #include <QFontDatabase>
 #include <QHBoxLayout>
@@ -26,6 +27,7 @@
 #include <QPalette>
 #include <QRegularExpression>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -402,8 +404,33 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
 
     filterEdit_ = new QLineEdit;
     filterEdit_->setPlaceholderText(QStringLiteral("filter devices…"));
+    filterEdit_->setClearButtonEnabled(true);
     connect(filterEdit_, &QLineEdit::textChanged, this,
             [this](const QString& text) { listVm_.setFilter(text.toStdString()); });
+
+    auto* viewLabel = new QLabel(QStringLiteral("View:"));
+    viewCombo_ = new QComboBox;
+    viewCombo_->addItem(QStringLiteral("Bus"), static_cast<int>(core::DeviceView::Bus));
+    viewCombo_->addItem(QStringLiteral("Driver"), static_cast<int>(core::DeviceView::Driver));
+    viewCombo_->setAccessibleName(QStringLiteral("Device view"));
+    viewCombo_->setFocusPolicy(Qt::StrongFocus);
+    viewLabel->setBuddy(viewCombo_);
+    if (const int initialViewIdx = viewCombo_->findData(static_cast<int>(listVm_.view()));
+        initialViewIdx >= 0) {
+        viewCombo_->setCurrentIndex(initialViewIdx);
+    }
+    connect(viewCombo_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        const QVariant data = viewCombo_->itemData(index);
+        if (!data.isValid()) return;
+        listVm_.setView(static_cast<core::DeviceView>(data.toInt()));
+    });
+
+    auto* filterRow = new QWidget;
+    auto* filterRowLayout = new QHBoxLayout(filterRow);
+    filterRowLayout->setContentsMargins(0, 0, 0, 0);
+    filterRowLayout->addWidget(filterEdit_, 1);
+    filterRowLayout->addWidget(viewLabel, 0);
+    filterRowLayout->addWidget(viewCombo_, 0);
 
     model_ = new DeviceListModel(listVm_, this);
     listView_ = new QListView;
@@ -439,7 +466,7 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     leftLayout->setContentsMargins(0, 0, 0, 0);
     leftLayout->addWidget(devicesBanner.row);
     leftLayout->addWidget(devicesDiagnosticLabel_);
-    leftLayout->addWidget(filterEdit_);
+    leftLayout->addWidget(filterRow);
     leftLayout->addWidget(listView_);
 
     auto* splitter = new QSplitter;
@@ -729,9 +756,11 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     }
 
     // Explicit tab order per page follows the visual reading order — filter,
-    // list, detail (DESIGN.md §10). Qt scopes focus traversal to the current
-    // page's subtree, so each page's chain is set independently.
-    setTabOrder(filterEdit_, listView_);
+    // view selector (on Devices), list, detail (DESIGN.md §10.1). Qt scopes
+    // focus traversal to the current page's subtree, so each page's chain is
+    // set independently.
+    setTabOrder(filterEdit_, viewCombo_);
+    setTabOrder(viewCombo_, listView_);
     setTabOrder(listView_, detailTree_);
     setTabOrder(moduleFilterEdit_, modulesView_);
     setTabOrder(modulesView_, moduleDetailTree_);
@@ -778,6 +807,11 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     // reset cleared the view's currentIndex, so re-apply the VM's row and
     // rebuild the detail pane (properties may have changed under the same id).
     connect(model_, &QAbstractItemModel::modelReset, this, [this] {
+        if (const int idx = viewCombo_->findData(static_cast<int>(listVm_.view()));
+            idx >= 0 && viewCombo_->currentIndex() != idx) {
+            const QSignalBlocker blocker(viewCombo_);
+            viewCombo_->setCurrentIndex(idx);
+        }
         syncSelectionFromVm();
         updateDetailPane();
         updateActionPresentation();
@@ -908,8 +942,12 @@ bool MainWindow::askConfirm(const QString& prompt) {
 
 void MainWindow::syncSelectionFromVm() {
     const int row = listVm_.selectedRef();
-    if (row >= 0 && row < model_->rowCount() && !listVm_.isHeader(row))
+    if (row >= 0 && row < model_->rowCount() && !listVm_.isHeader(row)) {
         listView_->setCurrentIndex(model_->index(row, 0));
+    } else {
+        listView_->clearSelection();
+        listView_->setCurrentIndex(QModelIndex{});
+    }
 }
 
 void MainWindow::updateDetailPane() {

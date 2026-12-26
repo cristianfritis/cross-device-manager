@@ -13,7 +13,7 @@ namespace {
 // devmgrd could not be reached — as opposed to a reached daemon that answered
 // with an operational or degraded-store error. Matched as case-insensitive
 // substrings so wording or capitalization drift does not misclassify.
-constexpr std::array<std::string_view, 18> kDaemonUnreachableMarkers = {
+constexpr std::array<std::string_view, 20> kDaemonUnreachableMarkers = {
     "systemd1.unitmasked",
     "systemd1.nosuchunit",
     "systemd1.unitinactive",
@@ -31,7 +31,34 @@ constexpr std::array<std::string_view, 18> kDaemonUnreachableMarkers = {
     "was not provided by any .service files",
     "disconnected from message bus without replying",
     "failed to connect to socket",
-    "could not connect to bus"};
+    "could not connect to bus",
+    "failed to open bus",
+    "unable to open bus"};
+
+struct UnavailabilityEntry {
+    BackendId backend;
+    UnavailabilityKind kind;
+    std::string_view text;
+};
+
+constexpr std::array<UnavailabilityEntry, 8> kUnavailabilityTable = {{
+    {BackendId::Devmgrd, UnavailabilityKind::Unreachable,
+     "Device service unavailable — showing read-only system state."},
+    {BackendId::Devmgrd, UnavailabilityKind::Degraded,
+     "Device service state store degraded — repair state.json and restart."},
+    {BackendId::Devmgrd, UnavailabilityKind::Unsupported,
+     "Device management is not available on this platform — showing read-only system state."},
+    {BackendId::Fwupd, UnavailabilityKind::Unreachable,
+     "Firmware updates unavailable — the fwupd service is not responding."},
+    {BackendId::Fwupd, UnavailabilityKind::Unsupported,
+     "Firmware updates are not available on this platform."},
+    {BackendId::Dkms, UnavailabilityKind::Absent,
+     "DKMS status unavailable — DKMS is not installed on this system."},
+    {BackendId::Dkms, UnavailabilityKind::Unsupported,
+     "Driver module status is not available on this platform."},
+    {BackendId::Snapshots, UnavailabilityKind::Unsupported,
+     "Snapshots are not available on this platform."},
+}};
 
 }  // namespace
 
@@ -77,32 +104,8 @@ std::string_view backendName(BackendId backend) {
 // which are the only ones that may mention installation — DKMS absent says
 // "not installed", DKMS unsupported does not.
 std::string unavailabilityText(BackendId backend, UnavailabilityKind kind) {
-    switch (backend) {
-        case BackendId::Devmgrd:
-            if (kind == UnavailabilityKind::Unreachable)
-                return "Device service unavailable — showing read-only system state.";
-            if (kind == UnavailabilityKind::Degraded)
-                return "Device service state store degraded — repair state.json and restart.";
-            if (kind == UnavailabilityKind::Unsupported)
-                return "Device management is not available on this platform — showing read-only "
-                       "system state.";
-            break;
-        case BackendId::Fwupd:
-            if (kind == UnavailabilityKind::Unreachable)
-                return "Firmware updates unavailable — the fwupd service is not responding.";
-            if (kind == UnavailabilityKind::Unsupported)
-                return "Firmware updates are not available on this platform.";
-            break;
-        case BackendId::Dkms:
-            if (kind == UnavailabilityKind::Absent)
-                return "DKMS status unavailable — DKMS is not installed on this system.";
-            if (kind == UnavailabilityKind::Unsupported)
-                return "Driver module status is not available on this platform.";
-            break;
-        case BackendId::Snapshots:
-            if (kind == UnavailabilityKind::Unsupported)
-                return "Snapshots are not available on this platform.";
-            break;
+    for (const auto& entry : kUnavailabilityTable) {
+        if (entry.backend == backend && entry.kind == kind) return std::string(entry.text);
     }
     // Generic fallback: names the backend, states the consequence, substitutes
     // no diagnostic. A new backend or a newly reachable kind therefore degrades

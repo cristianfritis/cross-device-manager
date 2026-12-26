@@ -232,8 +232,12 @@ decoration.
 
 ### 5.1 Collections
 
-- Keep bus group headers non-selectable and visually quieter than device rows.
-- Preserve selection by stable identity across refresh and filtering.
+- Keep group headers (bus or driver) non-selectable and visually quieter than
+  device rows. Devices starts in the Bus view each session and offers an opt-in
+  Driver view through the shared ViewModel.
+- Preserve selection by stable identity across refresh, view switching, and
+  filtering; when a selected device disappears, fall back to a nearby visible
+  device row rather than a header or feedback message.
 - Use one unmistakable selected-row treatment that remains visible when focus
   moves to the details pane.
 - Give keyboard focus a separate visible treatment from selection.
@@ -429,7 +433,7 @@ change it once in the VM. The current shared list strings:
 
 | View | Empty system result | No filter match |
 | --- | --- | --- |
-| Devices | `(no devices)` | `(no devices)` |
+| Devices | `(no devices)` | `No devices match "<filter>"` |
 | Modules | `(no modules)` | `(no matches)` |
 | Updates | `(no updates available)` | — (no filter) |
 | Snapshots | `(no snapshots)` | `No snapshots match "<filter>"` |
@@ -561,8 +565,8 @@ The following are invariants:
 - Every focusable list, tree, and filter carries an accessible name; toolbar
   actions carry their visible text as their name. Icon-only or ambiguous
   controls are not permitted without an accessible name.
-- Tab order per page follows the visual reading order: filter, then list, then
-  detail.
+- Tab order per page follows the visual reading order: filter, then the Devices
+  view selector (`Device view`) where present, then list, then detail.
 - The GUI enforces a minimum window size of `800x520` (§3.1) so primary controls
   can never be squeezed off-screen. The TUI shows a concise minimum-size message
   below `80x24` (§3.2), keeping quit and resize live.

@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <QAction>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QKeySequence>
 #include <QLabel>
@@ -2025,4 +2026,108 @@ TEST(MainWindowTest, LongDataRowStillElidesRatherThanWrapping) {
         << "row fits the column, so this asserts nothing";
     EXPECT_LE(view->sizeHintForRow(0), metrics.lineSpacing() + 4) << "a data row wrapped";
     EXPECT_EQ(view->textElideMode(), Qt::ElideRight);
+}
+
+// ---- Checkpoint 4.1: Devices View selector, tab order, accessible no-match --
+
+TEST(MainWindowTest, DevicesViewComboTabOrderAndSelectionWorkflow) {
+    Fixture f;
+    core::Device parent;
+    parent.id = core::DeviceId{"usb-p"};
+    parent.bus = core::BusType::Usb;
+    parent.name = "Logitech Receiver";
+    parent.boundDriver = "usb";
+    parent.nativeId = "/sys/devices/pci0000:00/usb1/1-1";
+    parent.status = core::DeviceStatus::Active;
+
+    core::Device child;
+    child.id = core::DeviceId{"usb-c"};
+    child.bus = core::BusType::Usb;
+    child.name = "HID Mouse";
+    child.boundDriver = "usbhid";
+    child.parent = parent.id;
+    child.nativeId = "/sys/devices/pci0000:00/usb1/1-1/1-1:1.0";
+    child.status = core::DeviceStatus::Active;
+
+    f.pal.seedDevice(parent);
+    f.pal.seedDevice(child);
+    f.facade.refresh().wait();
+    QCoreApplication::processEvents();
+
+    auto window = f.makeWindow();
+    window.resize(800, 520);
+    window.show();
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(&window));
+
+    // Accessible name, choices, and default Bus selection.
+    auto* combo = window.viewCombo();
+    ASSERT_NE(combo, nullptr);
+    EXPECT_EQ(combo->accessibleName(), QStringLiteral("Device view"));
+    ASSERT_EQ(combo->count(), 2);
+    EXPECT_EQ(combo->itemText(0), QStringLiteral("Bus"));
+    EXPECT_EQ(combo->itemText(1), QStringLiteral("Driver"));
+    EXPECT_EQ(combo->currentText(), QStringLiteral("Bus"));
+
+    // Keyboard tab order: filter -> view combo -> list -> detail and reverse.
+    // Drive real Tab / Backtab events so Qt skips internal Qt::NoFocus child
+    // controls (such as QLineEdit's clear button and QAbstractScrollArea's viewport).
+    window.filterEdit()->setFocus(Qt::TabFocusReason);
+    EXPECT_EQ(QApplication::focusWidget(), window.filterEdit());
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+    EXPECT_EQ(QApplication::focusWidget(), combo);
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+    EXPECT_EQ(QApplication::focusWidget(), window.listView());
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+    EXPECT_EQ(QApplication::focusWidget(), window.detailTree());
+
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Backtab);
+    EXPECT_EQ(QApplication::focusWidget(), window.listView());
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Backtab);
+    EXPECT_EQ(QApplication::focusWidget(), combo);
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Backtab);
+    EXPECT_EQ(QApplication::focusWidget(), window.filterEdit());
+
+    // Driving the combo switches to Driver without altering the filter.
+    window.filterEdit()->setText(QStringLiteral("usbhid"));
+    combo->setFocus(Qt::TabFocusReason);
+    EXPECT_TRUE(combo->hasFocus());
+    combo->setCurrentIndex(1);
+    EXPECT_EQ(combo->currentText(), QStringLiteral("Driver"));
+    EXPECT_EQ(window.filterEdit()->text(), QStringLiteral("usbhid"));
+    ASSERT_EQ(window.listView()->model()->rowCount(), 2);
+    EXPECT_EQ(window.listView()->model()->index(0, 0).data(Qt::DisplayRole).toString(),
+              QStringLiteral("── usbhid ──"));
+    EXPECT_TRUE(window.listView()
+                    ->model()
+                    ->index(1, 0)
+                    .data(Qt::DisplayRole)
+                    .toString()
+                    .contains(QStringLiteral("HID Mouse — Logitech Receiver")));
+
+    // Long filter with no match at minimum 800x520 size: full accessible text,
+    // bounded layout, nonselectable message row, no device actions enabled,
+    // no-selection detail visible, and filter stays editable/clearable.
+    const QString longFilter = QStringLiteral(
+        "long-unmatched-filter-usb:v046DpC52Bd1201dc00dsc00dp00ic03isc01ip02in00-extra");
+    window.filterEdit()->setText(longFilter);
+    QCoreApplication::processEvents();
+
+    ASSERT_EQ(window.listView()->model()->rowCount(), 1);
+    const QModelIndex msgIdx = window.listView()->model()->index(0, 0);
+    const QString expectedMsg = QStringLiteral("No devices match \"%1\"").arg(longFilter);
+    EXPECT_EQ(msgIdx.data(Qt::AccessibleTextRole).toString(), expectedMsg);
+    EXPECT_EQ(window.listView()->model()->flags(msgIdx), Qt::NoItemFlags);
+    EXPECT_FALSE(window.listView()->selectionModel()->hasSelection());
+    EXPECT_FALSE(window.toggleAction()->isEnabled());
+    EXPECT_FALSE(window.bindAction()->isEnabled());
+    EXPECT_FALSE(window.unbindAction()->isEnabled());
+    ASSERT_GT(window.detailTree()->topLevelItemCount(), 0);
+    EXPECT_EQ(window.detailTree()->topLevelItem(0)->text(0),
+              QStringLiteral("(no device selected)"));
+    EXPECT_LE(window.width(), 800);
+
+    // Clearing the filter restores Driver rows immediately.
+    window.filterEdit()->clear();
+    QCoreApplication::processEvents();
+    EXPECT_EQ(window.listView()->model()->rowCount(), 2);
 }

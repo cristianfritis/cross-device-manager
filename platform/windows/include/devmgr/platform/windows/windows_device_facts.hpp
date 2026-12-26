@@ -23,6 +23,9 @@ struct DevnodeFacts {
     // reported it — no case change, separator substitution, prefix stripping
     // or truncation, here or anywhere downstream.
     std::string instanceId;
+    // Direct parent's device instance ID when resolved best-effort via CfgMgr32;
+    // empty when absent or unreadable.
+    std::string parentInstanceId;
 
     std::string friendlyName;  // preferred display name
     std::string deviceDesc;    // display-name fallback

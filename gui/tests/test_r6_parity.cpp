@@ -184,3 +184,48 @@ TEST(GuiR6Parity, EssentialModuleCriticalityIsTextInTheModuleList) {
         << "essential module row lacks the criticality word: " << rowText(model, amdgpuRow);
     EXPECT_EQ(rowText(model, uvcRow).find(word), std::string::npos);
 }
+
+// Checkpoint 4.1: undecorated Qt model rows match the complete DeviceListVM
+// strings the TUI consumes (headings + device rows, no truncation) in both Bus
+// and Driver views using distinct USB names and no criticality badge.
+TEST(GuiR6Parity, UndecoratedQtModelRowsMatchVmStringsInBusAndDriver) {
+    Fixture f;
+    auto parent = device("usb-p", core::BusType::Usb, "Fixture Root Hub",
+                         "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1");
+    parent.boundDriver = "usb";
+    auto child = device("usb-c", core::BusType::Usb, "Fixture HID Interface",
+                        "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1:1.0");
+    child.boundDriver = "usbhid";
+    child.parent = parent.id;
+    f.pal.seedDevice(parent);
+    f.pal.seedDevice(child);
+
+    gui::DeviceListModel model(f.listVm);
+    f.refreshAndPump();
+
+    // Bus view: exact 1:1 row parity with DeviceListVM::rowsRef(), no suffix.
+    ASSERT_EQ(model.rowCount(), static_cast<int>(f.listVm.rowsRef().size()));
+    for (int i = 0; i < model.rowCount(); ++i) {
+        EXPECT_EQ(rowText(model, i), f.listVm.rowsRef()[static_cast<std::size_t>(i)]);
+        EXPECT_EQ(rowText(model, i).find(" — "), std::string::npos);
+    }
+
+    // Driver view: exact 1:1 row parity with DeviceListVM::rowsRef(), parent omitted,
+    // child suffixed, and detail Name: stays canonical.
+    f.listVm.setView(core::DeviceView::Driver);
+    ASSERT_EQ(model.rowCount(), static_cast<int>(f.listVm.rowsRef().size()));
+    ASSERT_EQ(model.rowCount(), 2);  // "── usbhid ──" + suffixed child row
+    for (int i = 0; i < model.rowCount(); ++i) {
+        EXPECT_EQ(rowText(model, i), f.listVm.rowsRef()[static_cast<std::size_t>(i)]);
+    }
+    EXPECT_EQ(rowText(model, 0), "── usbhid ──");
+    EXPECT_NE(rowText(model, 1).find("Fixture HID Interface — Fixture Root Hub"),
+              std::string::npos);
+
+    f.listVm.selectedRef() = 1;
+    const auto lines = f.detailVm.lines(f.listVm.selectedDeviceId());
+    EXPECT_TRUE(lineContains(lines, "Name:", "Fixture HID Interface"));
+    for (const auto& l : lines) {
+        if (l.starts_with("Name:")) EXPECT_EQ(l.find(" — "), std::string::npos) << l;
+    }
+}

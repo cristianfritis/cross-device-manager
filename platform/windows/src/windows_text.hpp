@@ -25,6 +25,20 @@ inline std::string toUtf8(const std::wstring& text) {
     return toUtf8(text.c_str(), static_cast<int>(text.size()));
 }
 
+// Strict UTF-16 -> UTF-8 conversion used for parent instance IDs so ill-formed
+// UTF-16 surrogates are rejected rather than silently replaced.
+inline std::string toUtf8Strict(const wchar_t* text, int lengthChars) {
+    if (text == nullptr || lengthChars <= 0) return {};
+    const int bytes = ::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, lengthChars,
+                                            nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return {};
+    std::string out(static_cast<std::size_t>(bytes), '\0');
+    const int written = ::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, lengthChars,
+                                              out.data(), bytes, nullptr, nullptr);
+    if (written != bytes) return {};
+    return out;
+}
+
 inline std::wstring toWide(const std::string& text) {
     if (text.empty()) return {};
     const int chars =

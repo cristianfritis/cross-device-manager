@@ -108,3 +108,22 @@ TEST(DeviceListModelTest, DataMirrorsVmRows) {
     }
     EXPECT_FALSE(model.data(model.index(0, 0), Qt::DecorationRole).isValid());  // only DisplayRole
 }
+
+TEST(DeviceListModelTest, NoMatchMessageExposesFullAccessibleTextAndIsNonSelectable) {
+    Fixture f;
+    f.pal.seedDevice(dev("u1", core::BusType::Usb, "Logitech Mouse"));
+    gui::DeviceListModel model(f.vm);
+    f.refreshAndPump();
+
+    const std::string longFilter =
+        "very-long-nonexistent-modalias-usb:v1234p5678d0100dc00dsc00dp00ic03isc01ip02in00";
+    f.vm.setFilter(longFilter);
+
+    ASSERT_EQ(model.rowCount(), 1);
+    const QModelIndex idx = model.index(0, 0);
+    const std::string expected = "No devices match \"" + longFilter + "\"";
+    EXPECT_EQ(model.data(idx, Qt::DisplayRole).toString().toStdString(), expected);
+    EXPECT_EQ(model.data(idx, Qt::AccessibleTextRole).toString().toStdString(), expected);
+    EXPECT_EQ(model.flags(idx), Qt::NoItemFlags);
+    EXPECT_FALSE(model.data(idx, Qt::DecorationRole).isValid());
+}

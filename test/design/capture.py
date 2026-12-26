@@ -151,6 +151,99 @@ def _select_long_row(app, pyatspi, outdir):
                 pass
 
 
+def _find_showing_acc(acc, pyatspi, role, name=None):
+    try:
+        st = acc.getState()
+        if (acc.getRoleName() == role
+                and st.contains(pyatspi.STATE_SHOWING)
+                and (name is None or (acc.name or "") == name)):
+            return acc
+    except Exception:
+        pass
+    for i in range(acc.childCount):
+        try:
+            found = _find_showing_acc(acc.getChildAtIndex(i), pyatspi, role, name)
+            if found is not None:
+                return found
+        except Exception:
+            pass
+    return None
+
+
+def _find_item_with_parent(root, target_name):
+    roles = {"list item", "menu item", "table cell"}
+    for i in range(root.childCount):
+        try:
+            child = root.getChildAtIndex(i)
+            if child.getRoleName() in roles and (child.name or "") == target_name:
+                return root, i, child
+            found = _find_item_with_parent(child, target_name)
+            if found is not None:
+                return found
+        except Exception:
+            pass
+    return None
+
+
+def _gui_devices_list_has_header(app, pyatspi, header):
+    lst = _find_showing_acc(app, pyatspi, "list", "Devices")
+    if lst is None:
+        return False
+    decorated = f"── {header} ──"
+    for i in range(lst.childCount):
+        try:
+            item = lst.getChildAtIndex(i)
+            text = (item.name or "").strip()
+            if text in {header, decorated} and item.getState().contains(pyatspi.STATE_SHOWING):
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _find_showing_view_combo(app, pyatspi):
+    """Find the showing Devices view combo box (exposes Bus/Driver items)."""
+    def search(acc):
+        try:
+            st = acc.getState()
+            if acc.getRoleName() == "combo box" and st.contains(pyatspi.STATE_SHOWING):
+                if (_find_item_with_parent(acc, "Bus") is not None
+                        and _find_item_with_parent(acc, "Driver") is not None):
+                    return acc
+        except Exception:
+            pass
+        for i in range(acc.childCount):
+            try:
+                found = search(acc.getChildAtIndex(i))
+                if found is not None:
+                    return found
+            except Exception:
+                pass
+        return None
+    return search(app)
+
+
+def _capture_gui_driver_view(app, pyatspi, outdir):
+    """Switch the showing GUI Device view combo to Driver and dump separate outputs."""
+    combo = _find_showing_view_combo(app, pyatspi)
+    if combo is None:
+        return False
+
+    if (combo.name or "") != "Driver":
+        try:
+            combo.queryAction().doAction(0)  # ShowMenu on the showing a11y control
+            time.sleep(0.5)
+        except Exception:
+            return False
+        subprocess.run(["xdotool", "key", "Down", "Return"], check=False, capture_output=True)
+        time.sleep(1.0)
+
+    json.dump(_walk(app, pyatspi),
+              open(f"{outdir}/gui-Devices-driver.json", "w"), indent=1)
+    _shot(f"{outdir}/gui-Devices-driver.png")
+    return True
+
+
 def _shot(path):
     subprocess.run(["import", "-window", "root", "-display", os.environ["DISPLAY"], path],
                    check=False, capture_output=True)
@@ -203,6 +296,7 @@ def capture_gui(width, height, outdir):
             # what the umockdev fixture provides (task 3.5).
             if tab == "Devices":
                 _select_long_row(app, pyatspi, outdir)
+                _capture_gui_driver_view(app, pyatspi, outdir)
         return 0
     finally:
         proc.terminate()
@@ -231,6 +325,14 @@ def capture_tui(width, height, outdir, no_color=False):
                                   capture_output=True, text=True).stdout
             with open(f"{outdir}/tui-{tab}{suffix}.txt", "w") as fh:
                 fh.write(pane)
+            if tab == "Devices":
+                # 'v' toggles Bus/Driver view from the focused Devices list.
+                subprocess.run(["tmux", "send-keys", "-t", sess, "v"], check=False)
+                time.sleep(1.2)
+                driver_pane = subprocess.run(["tmux", "capture-pane", "-p", "-t", sess],
+                                             capture_output=True, text=True).stdout
+                with open(f"{outdir}/tui-Devices-driver{suffix}.txt", "w") as fh:
+                    fh.write(driver_pane)
             # 'm' cycles tabs -- the single tab-entry path the app itself uses.
             subprocess.run(["tmux", "send-keys", "-t", sess, "m"], check=False)
             time.sleep(1.5)

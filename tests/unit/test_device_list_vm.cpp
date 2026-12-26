@@ -345,3 +345,149 @@ TEST(DeviceListVmAvailability, NoteReturnsAfterRecoveryAndASecondOutage) {
     f.facade.refresh().wait();
     EXPECT_EQ(vm.availabilityNotes().size(), 1U) << "poll is dead: the note never came back";
 }
+
+// ---- Checkpoint 2: Driver view, selection fallback & collection feedback ----
+
+TEST(DeviceListVmViews, DefaultBusRoundTripKeepsFilterAndCanonicalName) {
+    Fixture f;
+    auto parent = dev("usb-p", core::BusType::Usb, "Logitech Unifying");
+    parent.boundDriver = "usb";
+    parent.nativeId = "/sys/devices/pci0000:00/usb1/1-1";
+    parent.vendorId = "046d";
+    parent.productId = "c52b";
+    auto child = dev("usb-c", core::BusType::Usb, "HID Receiver");
+    child.boundDriver = "usbhid";
+    child.parent = core::DeviceId{"usb-p"};
+    child.nativeId = "/sys/devices/pci0000:00/usb1/1-1/1-1:1.0";
+    child.hardwareId = "usb:v046DpC52Bic03";
+    child.vendorId = "046d";
+    child.productId = "c52b";
+
+    f.pal.seedDevice(parent);
+    f.pal.seedDevice(child);
+    app::DeviceListVM vm(f.facade, f.bus, f.dispatcher);
+    f.facade.refresh().wait();
+
+    EXPECT_EQ(vm.view(), core::DeviceView::Bus);
+    const auto busRowsBefore = vm.rowsRef();
+
+    // Switch to Driver: parent omitted, child under usbhid with suffix, canonical name unchanged.
+    vm.setFilter("usbhid");
+    vm.setView(core::DeviceView::Driver);
+    EXPECT_EQ(vm.view(), core::DeviceView::Driver);
+    EXPECT_EQ(vm.filter(), "usbhid");
+    ASSERT_EQ(vm.rowsRef().size(), 2U);
+    EXPECT_EQ(vm.rowsRef()[0], "── usbhid ──");
+    EXPECT_TRUE(vm.isHeader(0));
+    EXPECT_FALSE(vm.isMessage(0));
+    EXPECT_EQ(vm.rowsRef()[1], "  HID Receiver — Logitech Unifying  (046d:c52b · 1-1:1.0)");
+    EXPECT_FALSE(vm.isHeader(1));
+    EXPECT_FALSE(vm.isMessage(1));
+    EXPECT_EQ(vm.nameForRow(1), "HID Receiver");  // canonical name unaffected by Driver suffix
+
+    // Round-trip back to Bus preserves filter and restores exact Bus rows when cleared.
+    vm.toggleView();
+    EXPECT_EQ(vm.view(), core::DeviceView::Bus);
+    EXPECT_EQ(vm.filter(), "usbhid");
+    vm.setFilter("");
+    EXPECT_EQ(vm.rowsRef(), busRowsBefore);
+}
+
+TEST(DeviceListVmViews, SelectionPreservesIdAcrossRegroupAndFallsBackWhenParentDisappears) {
+    Fixture f;
+    auto parent = dev("usb-p", core::BusType::Usb, "AA Generic Hub");
+    parent.boundDriver = "usb";
+    parent.nativeId = "/sys/devices/usb1/1-1";
+    auto child = dev("usb-c", core::BusType::Usb, "HID Mouse");
+    child.boundDriver = "usbhid";
+    child.parent = core::DeviceId{"usb-p"};
+    child.nativeId = "/sys/devices/usb1/1-1/1-1:1.0";
+    auto pci = dev("pci-1", core::BusType::Pci, "NVMe Drive");
+    pci.boundDriver = "nvme";
+    pci.nativeId = "/sys/devices/pci0000:00/0000:01:00.0";
+
+    f.pal.seedDevice(parent);
+    f.pal.seedDevice(child);
+    f.pal.seedDevice(pci);
+    app::DeviceListVM vm(f.facade, f.bus, f.dispatcher);
+    f.facade.refresh().wait();
+
+    auto findRow = [&](const char* id) {
+        for (int i = 0; std::cmp_less(i, vm.rowsRef().size()); ++i) {
+            vm.selectedRef() = i;
+            if (auto sel = vm.selectedDeviceId(); sel && sel->value == id) return i;
+        }
+        return -1;
+    };
+
+    // 1. Select child in Bus, switch to Driver -> selection follows child's DeviceId.
+    const int childRow = findRow("usb-c");
+    ASSERT_GE(childRow, 0);
+    vm.selectedRef() = childRow;
+    vm.setView(core::DeviceView::Driver);
+    ASSERT_TRUE(vm.selectedDeviceId().has_value());
+    EXPECT_EQ(vm.selectedDeviceId()->value, "usb-c");
+
+    // 2. Switch back to Bus, select the generic USB parent, then switch to Driver -> parent is
+    // omitted so selection must fall back to a real selectable device row, NEVER a header.
+    vm.setView(core::DeviceView::Bus);
+    const int parentRow = findRow("usb-p");
+    ASSERT_GE(parentRow, 0);
+    vm.selectedRef() = parentRow;
+    vm.setView(core::DeviceView::Driver);
+    ASSERT_TRUE(vm.selectedDeviceId().has_value());
+    EXPECT_FALSE(vm.isHeader(vm.selectedRef()));
+    EXPECT_NE(vm.selectedDeviceId()->value, "usb-p");
+}
+
+TEST(DeviceListVmViews, EmptyAndNoMatchFeedbackInHealthyAndDegradedPostures) {
+    // Healthy empty inventory with filter -> "(no devices)" takes precedence over no-match.
+    {
+        ChannelFixture f;
+        app::DeviceListVM vm(f.facade, f.bus, f.dispatcher);
+        f.facade.refresh().wait();
+        vm.setFilter("anything");
+        ASSERT_EQ(vm.rowsRef().size(), 1U);
+        EXPECT_EQ(vm.rowsRef()[0], "(no devices)");
+        EXPECT_TRUE(vm.isHeader(0));
+        EXPECT_TRUE(vm.isMessage(0));
+        EXPECT_FALSE(vm.selectedDeviceId().has_value());
+        EXPECT_FALSE(vm.statusForRow(0).has_value());
+        EXPECT_FALSE(vm.nameForRow(0).has_value());
+        EXPECT_FALSE(vm.criticalityForRow(0).has_value());
+    }
+
+    // Degraded empty inventory with filter -> availability note suppresses "(no devices)".
+    {
+        ChannelFixture f;
+        f.failOverlay();
+        app::DeviceListVM vm(f.facade, f.bus, f.dispatcher);
+        f.facade.refresh().wait();
+        vm.setFilter("anything");
+        EXPECT_TRUE(vm.rowsRef().empty());
+        EXPECT_EQ(vm.availabilityNotes().size(), 1U);
+    }
+
+    // Readable nonempty inventory with no-match filter, BOTH healthy and degraded ->
+    // `No devices match "<text>"` marked as message row, with no device metadata or selection,
+    // and degraded availability note preserved alongside it.
+    {
+        ChannelFixture f;
+        f.pal.seedDevice(dev("u1", core::BusType::Usb, "Logitech Mouse"));
+        f.failOverlay();
+        app::DeviceListVM vm(f.facade, f.bus, f.dispatcher);
+        f.facade.refresh().wait();
+        vm.setFilter("zzz-missing");
+
+        ASSERT_EQ(vm.rowsRef().size(), 1U);
+        EXPECT_EQ(vm.rowsRef()[0], "No devices match \"zzz-missing\"");
+        EXPECT_TRUE(vm.isHeader(0));
+        EXPECT_TRUE(vm.isMessage(0));
+        EXPECT_FALSE(vm.selectedDeviceId().has_value());
+        EXPECT_FALSE(vm.statusForRow(0).has_value());
+        EXPECT_FALSE(vm.nameForRow(0).has_value());
+        EXPECT_FALSE(vm.criticalityForRow(0).has_value());
+        EXPECT_EQ(vm.availabilityNotes().size(), 1U);
+        EXPECT_FALSE(vm.banner().empty());
+    }
+}

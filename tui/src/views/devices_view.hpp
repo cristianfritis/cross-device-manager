@@ -57,6 +57,9 @@ struct DevicesView {
     // than be silently clipped by the screen (§14 F3). 0 means "unknown", which
     // yields the roomiest legend — the behaviour before this field existed.
     int terminalWidth = 0;
+    // Active Devices view label ("Bus" or "Driver"), rendered in the legend
+    // title as "Devices · Bus view" or "Devices · Driver view".
+    std::string viewLabel = "Bus";
 };
 ftxui::Element renderDevicesView(DevicesView view, const Theme& theme);
 

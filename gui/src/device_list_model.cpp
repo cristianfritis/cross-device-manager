@@ -24,6 +24,11 @@ QVariant DeviceListModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() < 0 ||
         index.row() >= static_cast<int>(vm_.rowsRef().size()))
         return {};
+    if (role == Qt::AccessibleTextRole && vm_.isMessage(index.row())) {
+        // Expose the complete unelided feedback prose to accessibility APIs
+        // even when visual display elides at minimum window width.
+        return QString::fromStdString(vm_.rowsRef()[static_cast<std::size_t>(index.row())]);
+    }
     if (role != Qt::DisplayRole) return {};
     QString text = QString::fromStdString(vm_.rowsRef()[static_cast<std::size_t>(index.row())]);
     // R6 parity: the TUI marks a load-bearing device with a warning-coloured

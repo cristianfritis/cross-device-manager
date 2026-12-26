@@ -167,6 +167,8 @@ TEST(BackendWording, IsDaemonUnreachableDistinguishesTransportFromDaemonStoreErr
         Error{Error::Code::Io, "helper devmgrd is not available"}));
     EXPECT_TRUE(devmgr::core::isDaemonUnreachableError(
         Error{Error::Code::Io, "org.freedesktop.DBus.Error.ServiceUnknown: no owner"}));
+    EXPECT_TRUE(devmgr::core::isDaemonUnreachableError(
+        Error{Error::Code::Io, "Failed to open bus (No such file or directory)"}));
     EXPECT_FALSE(devmgr::core::isDaemonUnreachableError(
         Error{Error::Code::Io,
               "state.json could not be loaded (cannot load /var/lib/devmgrd/state.json: invalid "

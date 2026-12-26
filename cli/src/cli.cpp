@@ -12,6 +12,7 @@
 
 #include "devmgr/core/backend_wording.hpp"
 #include "devmgr/core/device_detail_fields.hpp"
+#include "devmgr/core/device_grouping.hpp"
 #include "devmgr/core/device_json.hpp"
 #include "devmgr/core/device_presentation.hpp"
 #include "devmgr/core/models.hpp"
@@ -39,7 +40,11 @@ bool isDaemonUnavailableError(const core::Error& e) {
 constexpr const char* kInventoryUsageText =
     "\n"
     "       devmgr devices <command>            (reads the system directly; no helper needed)\n"
-    "  list [--json]              list present devices (name, bus, status)\n"
+    "  list [--filter <text>] [--view bus|driver] [--json]\n"
+    "                             list present devices (flat by default; --view groups by bus or "
+    "driver;\n"
+    "                             --json emits a flat array or, with --view, "
+    "[{\"group\",\"devices\"}])\n"
     "  show <id> [--json]         show one device's full record\n";
 
 constexpr const char* kUsageText =
@@ -374,6 +379,11 @@ std::string deviceRow(const core::Device& d) {
            std::string(core::to_string(d.status)) + "  " + d.id.value;
 }
 
+std::string groupedDeviceRow(const core::GroupedDeviceRow& row, const core::Device& d) {
+    return "  " + row.rowLabel + "  [" + core::displayBus(d.bus) + "]  " +
+           std::string(core::to_string(d.status)) + "  " + d.id.value;
+}
+
 // Enumeration failed: the caller must be able to tell that from "the query ran
 // and found nothing" (task 6.6). A failure prints to stderr and returns
 // kFailed; it never prints an empty list and returns success.
@@ -382,32 +392,151 @@ int reportEnumerationFailure(std::ostream& err, const core::Error& e) {
     return kFailed;
 }
 
-int doDevicesList(pal::IDeviceEnumerator& enumerator, const std::vector<std::string>& rest,
-                  std::ostream& out, std::ostream& err) {
+struct DevicesListOptions {
     bool json = false;
-    for (const auto& a : rest) {
-        if (a == "--json") {
-            json = true;
-        } else {
-            err << "devmgr: unexpected argument '" << a << "'\n";
-            return kUsage;
-        }
+    std::optional<std::string> filter;
+    std::optional<core::DeviceView> view;
+};
+
+bool hasOptionValue(const std::vector<std::string>& args, std::size_t index) {
+    return index + 1 < args.size() && (args[index + 1].empty() || args[index + 1][0] != '-');
+}
+
+std::optional<core::DeviceView> parseDeviceViewValue(std::string_view value) {
+    if (value == "bus") return core::DeviceView::Bus;
+    if (value == "driver") return core::DeviceView::Driver;
+    return std::nullopt;
+}
+
+bool consumeOptionValue(const std::vector<std::string>& args, std::size_t& index,
+                        std::string_view flag, bool alreadySet, std::string& outValue,
+                        std::ostream& err) {
+    if (alreadySet) {
+        err << "devmgr: " << flag << " may only be specified once\n";
+        return false;
     }
-    auto devices = enumerator.enumerate();
-    if (!devices) return reportEnumerationFailure(err, devices.error());
+    if (!hasOptionValue(args, index)) {
+        err << "devmgr: " << flag << " needs a value\n";
+        return false;
+    }
+    outValue = args[++index];
+    return true;
+}
+
+bool parseViewOption(const std::vector<std::string>& args, std::size_t& index,
+                     std::optional<core::DeviceView>& view, std::ostream& err) {
+    std::string value;
+    if (!consumeOptionValue(args, index, "--view", view.has_value(), value, err)) return false;
+    view = parseDeviceViewValue(value);
+    if (!view.has_value()) {
+        err << "devmgr: --view must be bus or driver\n";
+        return false;
+    }
+    return true;
+}
+
+std::optional<DevicesListOptions> parseDevicesListOptions(const std::vector<std::string>& rest,
+                                                          std::ostream& err) {
+    DevicesListOptions opts;
+    for (std::size_t i = 0; i < rest.size(); ++i) {
+        const std::string& arg = rest[i];
+        if (arg == "--json") {
+            opts.json = true;
+            continue;
+        }
+        if (arg == "--filter") {
+            std::string value;
+            if (!consumeOptionValue(rest, i, "--filter", opts.filter.has_value(), value, err))
+                return std::nullopt;
+            opts.filter = std::move(value);
+            continue;
+        }
+        if (arg == "--view") {
+            if (!parseViewOption(rest, i, opts.view, err)) return std::nullopt;
+            continue;
+        }
+        err << "devmgr: unexpected argument '" << arg << "'\n";
+        return std::nullopt;
+    }
+    return opts;
+}
+
+int renderGroupedDevicesList(const std::vector<core::Device>& devices, core::DeviceView view,
+                             std::string_view filterText, bool json, std::ostream& out) {
+    const auto index = core::buildDeviceSnapshotIndex(devices);
+    const auto groups = core::groupDevices(devices, index, view, filterText);
     if (json) {
-        out << core::deviceListToJson(*devices) << "\n";
+        out << core::deviceGroupsToJson(devices, groups) << "\n";
         return kOk;
     }
-    // The empty-result string asserts a completed query, which is exactly what
-    // happened: the enumerator answered and reported nothing. The failure path
-    // above never reaches here, so this string cannot stand in for an error.
-    if (devices->empty()) {
+    if (devices.empty()) {
         out << "(no devices)\n";
         return kOk;
     }
-    for (const auto& d : *devices) out << deviceRow(d) << "\n";
+    if (groups.empty()) {
+        out << core::noDevicesMatchText(filterText) << "\n";
+        return kOk;
+    }
+    for (const auto& group : groups) {
+        out << core::groupHeadingRow(group.heading) << "\n";
+        for (const auto& row : group.rows)
+            out << groupedDeviceRow(row, devices[row.deviceIndex]) << "\n";
+    }
     return kOk;
+}
+
+int renderFlatDevicesList(const std::vector<core::Device>& devices, std::string_view filterText,
+                          bool json, std::ostream& out) {
+    // Legacy flat path when neither --view nor a nonempty --filter is active.
+    if (filterText.empty()) {
+        if (json) {
+            out << core::deviceListToJson(devices) << "\n";
+            return kOk;
+        }
+        if (devices.empty()) {
+            out << "(no devices)\n";
+            return kOk;
+        }
+        for (const auto& d : devices) out << deviceRow(d) << "\n";
+        return kOk;
+    }
+
+    // Flat filtered subsequence in platform enumeration order (no sorting,
+    // grouping, parent omission, or label suffixes).
+    const auto index = core::buildDeviceSnapshotIndex(devices);
+    const auto matched = core::filterDeviceIndices(index, filterText);
+    if (json) {
+        std::vector<core::Device> filtered;
+        filtered.reserve(matched.size());
+        for (const std::size_t idx : matched) filtered.push_back(devices[idx]);
+        out << core::deviceListToJson(filtered) << "\n";
+        return kOk;
+    }
+    if (devices.empty()) {
+        out << "(no devices)\n";
+        return kOk;
+    }
+    if (matched.empty()) {
+        out << core::noDevicesMatchText(filterText) << "\n";
+        return kOk;
+    }
+    for (const std::size_t idx : matched) out << deviceRow(devices[idx]) << "\n";
+    return kOk;
+}
+
+int doDevicesList(pal::IDeviceEnumerator& enumerator, const std::vector<std::string>& rest,
+                  std::ostream& out, std::ostream& err) {
+    const auto opts = parseDevicesListOptions(rest, err);
+    if (!opts) return kUsage;
+
+    auto devices = enumerator.enumerate();
+    if (!devices) return reportEnumerationFailure(err, devices.error());
+
+    const std::string filterText = opts->filter.value_or("");
+    if (opts->view.has_value()) {
+        return renderGroupedDevicesList(*devices, *opts->view, filterText, opts->json, out);
+    }
+    return renderFlatDevicesList(*devices, filterText, opts->json, out);
 }
 
 // The full record for one device, as label/value rows. The shared detail-field

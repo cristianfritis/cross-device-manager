@@ -65,7 +65,9 @@ views::DevicesView sampleView() {
 TEST(DevicesViewRender, ComposesFrameAtEverySize) {
     const Theme theme(ColorMode::Full, false);
     for (Size s : kSizes) {
-        ftxui::Screen screen = renderTo(views::renderDevicesView(sampleView(), theme), s);
+        auto v = sampleView();
+        v.terminalWidth = s.w;
+        ftxui::Screen screen = renderTo(views::renderDevicesView(std::move(v), theme), s);
         // Tab bar names the views; legend and status line are present.
         EXPECT_TRUE(screenContains(screen, "Devices"));
         EXPECT_TRUE(screenContains(screen, "Modules"));
@@ -111,6 +113,62 @@ TEST(DevicesViewRender, FocusedRowIsReverseVideo) {
         if (unfocused.PixelAt(x, 0).inverted) anyInvertedUnfocused = true;
     }
     EXPECT_FALSE(anyInvertedUnfocused);
+}
+
+TEST(DevicesViewRender, ShowsViewTitleAndDiscoverableViewShortcutAtEverySizeAndMode) {
+    const std::array<Theme, 3> themes{
+        Theme(ColorMode::Full, false),
+        Theme(ColorMode::Mono, false),
+        Theme(ColorMode::Plain, false),
+    };
+    for (const Theme& theme : themes) {
+        for (const std::string& label : {std::string("Bus"), std::string("Driver")}) {
+            for (bool diagnosable : {false, true}) {
+                for (Size s : kSizes) {
+                    auto v = sampleView();
+                    v.viewLabel = label;
+                    v.terminalWidth = s.w;
+                    if (diagnosable) {
+                        v.banner = "Device service unavailable — showing read-only system state.";
+                        v.bannerRole = Role::Warning;
+                        v.bannerGlyph = render::Glyph::Unavailable;
+                        v.diagnosticLines = {"Device service: helper devmgrd is not available"};
+                    }
+                    const ftxui::Screen screen = renderTo(views::renderDevicesView(v, theme), s);
+                    EXPECT_TRUE(screenContains(screen, "Devices · " + label + " view"))
+                        << label << " @" << s.w;
+                    EXPECT_TRUE(screenContains(screen, "v=view")) << label << " @" << s.w;
+                    EXPECT_TRUE(screenContains(screen, "q=quit)")) << label << " @" << s.w;
+                    if (diagnosable) {
+                        EXPECT_TRUE(screenContains(screen, "i=diagnostics") ||
+                                    screenContains(screen, "i=diag"))
+                            << label << " @" << s.w;
+                    }
+                    for (int y = 0; y < screen.dimy(); ++y) {
+                        EXPECT_LE(ftxui::string_width(rowText(screen, y)), s.w);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(DevicesViewRender, LongNoMatchMessageStaysBoundedAtMinimumWidth) {
+    const Theme mono(ColorMode::Mono, false);
+    auto v = sampleView();
+    v.viewLabel = "Driver";
+    v.terminalWidth = 80;
+    v.deviceList = ftxui::vbox({views::renderDeviceRow(
+        "No devices match \"very-long-nonexistent-modalias-usb:v1234p5678d0100ic03\"",
+        /*selected=*/false, /*listFocused=*/true, std::nullopt, Role::Muted, mono)});
+    const ftxui::Screen screen = renderTo(views::renderDevicesView(v, mono), {80, 24});
+    EXPECT_TRUE(screenContains(screen, "No devices match"));
+    EXPECT_TRUE(screenContains(screen, "Devices · Driver view"));
+    EXPECT_TRUE(screenContains(screen, "v=view"));
+    EXPECT_TRUE(screenContains(screen, "q=quit)"));
+    for (int y = 0; y < screen.dimy(); ++y) {
+        EXPECT_LE(ftxui::string_width(rowText(screen, y)), 80);
+    }
 }
 
 }  // namespace

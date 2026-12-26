@@ -8,6 +8,7 @@
 #include "devmgr/app/application_facade.hpp"
 #include "devmgr/app/ui_dispatcher.hpp"
 #include "devmgr/core/criticality.hpp"
+#include "devmgr/core/device_grouping.hpp"
 #include "devmgr/core/models.hpp"
 #include "devmgr/runtime/event_bus.hpp"
 
@@ -24,11 +25,18 @@ class DeviceListVM {
     const std::vector<std::string>& rowsRef() const { return rows_; }
     int& selectedRef() { return selected_; }
     void setFilter(std::string filter);
+    const std::string& filter() const { return filter_; }
+    core::DeviceView view() const { return view_; }
+    void setView(core::DeviceView view);
+    void toggleView();
     std::optional<core::DeviceId> selectedDeviceId() const;
-    // True iff `row` is a group-header or placeholder row (no DeviceId behind
-    // it); false for device rows and for out-of-range rows. Lets a frontend
-    // render/disable headers without re-deriving the grouping.
+    // True iff `row` is a non-device row (group header or feedback message, no
+    // DeviceId behind it); false for device rows and out-of-range rows. Kept
+    // compatible with existing list navigation.
     bool isHeader(int row) const;
+    // True iff `row` is a collection-feedback message row ("(no devices)" or
+    // "No devices match \"...\""), distinct from group headings.
+    bool isMessage(int row) const;
     // Per-row device status for TUI semantic colouring (read-only; adds no
     // wording and changes no behaviour). Returns the status the row's Device
     // already carries; nullopt for group-header, "(no devices)" placeholder,
@@ -74,33 +82,33 @@ class DeviceListVM {
     void onModelChanged();   // EventBus handler — marshals one coalesced rebuild() via dispatcher
     void refreshSnapshot();  // UI-thread: re-copy the model and rebuild filter haystacks
     // The only two ways the parallel row vectors may be reset or given a
-    // header/placeholder row — see the definitions for why.
+    // header/message row — see the definitions for why.
     void clearRows();
-    void pushNonDeviceRow(std::string text);
-    // Appends `group`'s header + device rows to rows_/rowIds_, ordered by the
-    // canonical label each device renders under.
-    void appendRows(core::BusType bus, const std::vector<const core::Device*>& group);
-    // Re-resolves `keep` to its new row index (stable selection), then clamps.
+    void pushNonDeviceRow(std::string text, bool isMessageRow);
+    void appendGroup(const core::DeviceGroup& group);
+    // Re-resolves `keep` to its new row index (stable selection), falling back
+    // to a nearby device row if the selected device disappeared.
     void restoreSelection(const std::optional<core::DeviceId>& keep);
 
     ApplicationFacade& facade_;
     IUiDispatcher& dispatcher_;
     std::string filter_;
+    core::DeviceView view_ = core::DeviceView::Bus;
     std::vector<std::string> rows_;
-    std::vector<std::optional<core::DeviceId>> rowIds_;  // nullopt == group header
-    // Aligned 1:1 with rows_/rowIds_; nullopt for header/placeholder rows.
-    // Captured from the grouped Device* during rebuild so statusForRow() is a
+    std::vector<std::optional<core::DeviceId>> rowIds_;  // nullopt == non-device row
+    // Aligned 1:1 with rows_/rowIds_; nullopt for header/message rows.
+    // Captured from the grouped Device during rebuild so statusForRow() is a
     // pure lookup (status only changes via a delta, which rebuilds anyway).
     std::vector<std::optional<core::DeviceStatus>> rowStatus_;
     // Same 1:1 alignment and same nullopt-on-non-device-rows rule as rowStatus_.
     std::vector<std::optional<std::string>> rowName_;
     std::vector<std::optional<core::Criticality>> rowCriticality_;
-    // Model snapshot cached on the UI thread so filter keystrokes rebuild rows
-    // without re-copying the whole model out of DeviceService. haystacks_ holds
-    // the per-device lowercase filter text, aligned with snapshot_, computed
-    // once per snapshot refresh instead of once per device per keystroke.
+    std::vector<bool> rowIsMessage_;
+    // Model snapshot and pure search/grouping index cached on the UI thread so
+    // filter keystrokes and view switches rebuild rows without re-copying the
+    // model or re-indexing parent relationships.
     std::vector<core::Device> snapshot_;
-    std::vector<std::string> haystacks_;
+    core::DeviceSnapshotIndex index_;
     // Probed alongside the snapshot, never per row and never per keystroke:
     // probing reads the filesystem, and a filter rebuild must stay cheap.
     // nullopt => no advisory facts available, so nothing is marked.

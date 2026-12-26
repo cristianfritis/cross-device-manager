@@ -139,6 +139,27 @@ lacks the snapshot action and every mutating snapshot verb will be refused (see
 sudo install -m644 daemon/data/org.devmgr.policy /usr/share/polkit-1/actions/
 ```
 
+## Device inventory CLI
+
+`devmgr devices list` reads hardware directly (no `devmgrd` or elevation needed):
+
+```bash
+# Flat inventory in platform enumeration order (default)
+devmgr devices list
+devmgr devices list --json
+devmgr devices list --filter usbhid --json
+
+# Opt-in grouped views (Bus or Driver; grouped JSON is [{"group": ..., "devices": [...]}])
+devmgr devices list --view bus
+devmgr devices list --view driver
+devmgr devices list --view driver --filter usb-storage --json
+```
+
+Option and exit rules:
+- `--filter <text>` matches case-insensitively (untrimmed; empty string matches all) across name, `VID:PID`, bus, modalias/hardware ID, bound driver, sysfs path/instance ID, and eligible USB parent name.
+- `--view bus|driver` accepts only lowercase `bus` or `driver`. Each of `--filter` and `--view` may appear at most once and requires a non-option value (`--json` stays idempotent).
+- Exits `0` on success (empty inventory prints `(no devices)`, no filter match prints `No devices match "<text>"`, both JSON forms print `[]`), `1` on malformed arguments (before enumeration), and `5` on enumeration failure.
+
 ## Enable/Disable (Phase 4)
 
 Cross-device-manager can disable and re-enable a **USB** device from either UI.

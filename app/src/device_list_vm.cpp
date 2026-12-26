@@ -1,32 +1,15 @@
 #include "devmgr/app/device_list_vm.hpp"
 
 #include <algorithm>
-#include <array>
-#include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <iterator>
 #include <utility>
 
-#include "devmgr/core/device_presentation.hpp"
+#include "devmgr/core/device_grouping.hpp"
 #include "devmgr/core/events.hpp"
 
 namespace devmgr::app {
-namespace {
-
-std::string toLower(std::string s) {
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
-// The canonical name joins the haystack alongside the raw one: a user who reads
-// "AMD USB controller" in the list must be able to type it into the filter and
-// match, and a user who knows the kernel's own name must keep matching too.
-std::string haystackFor(const core::Device& d) {
-    return toLower(core::displayDeviceName(d) + " " + d.name + " " + d.vendorId + ":" +
-                   d.productId + " " + core::to_string(d.bus));
-}
-
-}  // namespace
 
 DeviceListVM::DeviceListVM(ApplicationFacade& facade, runtime::EventBus& bus,
                            IUiDispatcher& dispatcher)
@@ -54,102 +37,92 @@ void DeviceListVM::onModelChanged() {
 
 void DeviceListVM::setFilter(std::string filter) {
     filter_ = std::move(filter);
-    rebuild();  // called on the UI thread (Input.on_change); reuses the cached snapshot
+    rebuild();  // called on the UI thread (Input.on_change); reuses the cached snapshot index
+}
+
+void DeviceListVM::setView(core::DeviceView view) {
+    if (view_ == view) return;
+    view_ = view;
+    rebuild();  // UI-thread only; preserves filter_ and reuses the cached snapshot index
+}
+
+void DeviceListVM::toggleView() {
+    setView(view_ == core::DeviceView::Bus ? core::DeviceView::Driver : core::DeviceView::Bus);
 }
 
 void DeviceListVM::refreshSnapshot() {
     snapshot_ = facade_.devices();
-    // Probed here and nowhere else: this runs once per model change, whereas
-    // rebuild() also runs on every filter keystroke.
+    // Probed and indexed here and nowhere else: this runs once per model
+    // change, whereas rebuild() also runs on every filter keystroke and view
+    // switch.
     facts_ = facade_.criticalityFacts();
-    haystacks_.clear();
-    haystacks_.reserve(snapshot_.size());
-    for (const auto& d : snapshot_) haystacks_.push_back(haystackFor(d));
+    index_ = core::buildDeviceSnapshotIndex(snapshot_);
 }
 
 // The row vectors are parallel by contract — statusForRow/nameForRow/
-// criticalityForRow all index them with the same row number. Every append and
-// every reset goes through these two helpers so a new per-row vector cannot be
-// half-wired and silently misalign the others.
+// criticalityForRow/isMessage all index them with the same row number. Every
+// append and every reset goes through these helpers so a new per-row vector
+// cannot be half-wired and silently misalign the others.
 void DeviceListVM::clearRows() {
     rows_.clear();
     rowIds_.clear();
     rowStatus_.clear();
     rowName_.clear();
     rowCriticality_.clear();
+    rowIsMessage_.clear();
 }
 
-void DeviceListVM::pushNonDeviceRow(std::string text) {
+void DeviceListVM::pushNonDeviceRow(std::string text, bool isMessageRow) {
     rows_.push_back(std::move(text));
     rowIds_.emplace_back(std::nullopt);
     rowStatus_.emplace_back(std::nullopt);
     rowName_.emplace_back(std::nullopt);
     rowCriticality_.emplace_back(std::nullopt);
+    rowIsMessage_.push_back(isMessageRow);
 }
 
-void DeviceListVM::appendRows(core::BusType bus, const std::vector<const core::Device*>& group) {
-    if (group.empty()) return;
-    // Order by the label the user actually reads. Sorting on Device::name would
-    // file every uncatalogued device under its kernel address, scattering rows
-    // that read "AMD USB controller" across the group.
-    std::vector<std::pair<std::string, const core::Device*>> labelled;
-    labelled.reserve(group.size());
-    for (const core::Device* d : group) labelled.emplace_back(core::displayDeviceName(*d), d);
-    std::ranges::sort(labelled, [](const auto& a, const auto& b) { return a.first < b.first; });
-
-    pushNonDeviceRow(std::string("── ") + core::displayBus(bus) + " ──");
-    for (const auto& [label, d] : labelled) {
-        // Names repeat (a machine has six identically named bridges), so the
-        // identity carries the ids AND the position that tell the rows apart.
-        const std::string identity = core::displayDeviceIdentity(*d);
-        std::string row = "  " + label;
-        if (!identity.empty()) {
-            row += "  (";
-            row += identity;
-            row += ")";
-        }
-        rows_.push_back(std::move(row));
-        rowIds_.emplace_back(d->id);
-        rowStatus_.emplace_back(d->status);
-        rowName_.emplace_back(label);
+void DeviceListVM::appendGroup(const core::DeviceGroup& group) {
+    if (group.rows.empty()) return;
+    pushNonDeviceRow(core::groupHeadingRow(group.heading), /*isMessageRow=*/false);
+    for (const auto& row : group.rows) {
+        const core::Device& d = snapshot_[row.deviceIndex];
+        rows_.push_back("  " + row.rowLabel);
+        rowIds_.emplace_back(d.id);
+        rowStatus_.emplace_back(d.status);
+        // Canonical name stays unaffected by the Driver-only parent suffix.
+        rowName_.emplace_back(row.canonicalName);
         // Pure policy over the facts probed with the snapshot — no filesystem
         // work here. Without facts nothing is marked, matching how the advisory
         // guard degrades to "allowed".
-        rowCriticality_.emplace_back(facts_ ? core::classifyDevice(*facts_, d->nativeId)
+        rowCriticality_.emplace_back(facts_ ? core::classifyDevice(*facts_, d.nativeId)
                                             : core::Criticality::Ordinary);
+        rowIsMessage_.push_back(false);
     }
 }
 
 void DeviceListVM::rebuild() {
     if (beforeRebuild_) beforeRebuild_();
-    static constexpr std::array<core::BusType, 5> kOrder = {
-        core::BusType::Pci, core::BusType::Usb, core::BusType::Platform, core::BusType::Virtio,
-        core::BusType::Other};
-
     const std::optional<core::DeviceId> keep = selectedDeviceId();
-    const std::string needle = toLower(filter_);
 
     // Claim-then-fetch: exchange before copying so an invalidation racing this
     // fetch is observed by that event's own posted rebuild (see onModelChanged).
     if (!snapshotValid_.exchange(true)) refreshSnapshot();
 
-    // Group matches by bus in one pass, by pointer — no Device copies per rebuild.
-    std::vector<std::vector<const core::Device*>> groups(kOrder.size());
-    for (std::size_t i = 0; i < snapshot_.size(); ++i) {
-        if (!needle.empty() && haystacks_[i].find(needle) == std::string::npos) continue;
-        const auto slot = static_cast<std::size_t>(
-            std::distance(kOrder.begin(), std::ranges::find(kOrder, snapshot_[i].bus)));
-        if (slot < groups.size()) groups[slot].push_back(&snapshot_[i]);
-    }
+    const auto groups = core::groupDevices(snapshot_, index_, view_, filter_);
 
     clearRows();
-    for (std::size_t g = 0; g < kOrder.size(); ++g) appendRows(kOrder.at(g), groups[g]);
-    // "(no devices)" asserts that the query ran (docs/DESIGN.md §6.1: an
-    // empty-result string is withheld while a source feeding the view is
-    // unreachable). The rows themselves come from sysfs, so this is rare — but
-    // when the disabled-state overlay could not be read, the view has NOT fully
-    // reported, and the banner's sentence explains the empty region instead.
-    if (rows_.empty() && !facade_.daemonAvailability()) pushNonDeviceRow("(no devices)");
+    for (const auto& group : groups) appendGroup(group);
+
+    if (snapshot_.empty()) {
+        // "(no devices)" takes precedence over a filter on a genuinely empty
+        // completed snapshot, and is withheld while the daemon overlay is
+        // degraded (docs/DESIGN.md §6.1).
+        if (!facade_.daemonAvailability()) pushNonDeviceRow("(no devices)", /*isMessageRow=*/true);
+    } else if (rows_.empty()) {
+        // Readable nonempty inventory with no visible matches after grouping —
+        // shown in both healthy and degraded postures alongside any banner.
+        pushNonDeviceRow(core::noDevicesMatchText(filter_), /*isMessageRow=*/true);
+    }
     restoreSelection(keep);
     if (afterRebuild_) afterRebuild_();
 }
@@ -173,23 +146,59 @@ std::string DeviceListVM::banner() const {
     return notes.empty() ? std::string{} : notes.front().text;
 }
 
-void DeviceListVM::restoreSelection(const std::optional<core::DeviceId>& keep) {
-    if (keep) {  // keep the highlighted device stable across mutations
-        if (auto it = std::ranges::find(rowIds_, keep); it != rowIds_.end())
-            selected_ = static_cast<int>(std::distance(rowIds_.begin(), it));
+namespace {
+
+int nearestDeviceRow(const std::vector<std::optional<core::DeviceId>>& rowIds, int target) {
+    int best = -1;
+    int bestDist = static_cast<int>(rowIds.size()) + 1;
+    for (int i = 0; std::cmp_less(i, rowIds.size()); ++i) {
+        if (!rowIds[static_cast<std::size_t>(i)].has_value()) continue;
+        const int dist = std::abs(i - target);
+        const bool closer = dist < bestDist;
+        const bool tieForward = dist == bestDist && i >= target && best < target;
+        if (closer || tieForward) {
+            best = i;
+            bestDist = dist;
+        }
     }
-    // device vanished -> clamp to nearest valid row
-    selected_ = std::max(0, std::min(static_cast<int>(rows_.size()) - 1, selected_));
+    return best >= 0 ? best : 0;
+}
+
+}  // namespace
+
+void DeviceListVM::restoreSelection(const std::optional<core::DeviceId>& keep) {
+    if (rows_.empty()) {
+        selected_ = 0;
+        return;
+    }
+    const int clamped = std::clamp(selected_, 0, static_cast<int>(rows_.size()) - 1);
+    if (!keep) {
+        selected_ = clamped;
+        return;
+    }
+    if (const auto it = std::ranges::find(rowIds_, keep); it != rowIds_.end()) {
+        selected_ = static_cast<int>(std::distance(rowIds_.begin(), it));
+        return;
+    }
+    // Selected device disappeared (omitted USB parent or filtered out):
+    // pick the nearest real visible device row rather than a header or
+    // feedback message.
+    selected_ = nearestDeviceRow(rowIds_, clamped);
 }
 
 std::optional<core::DeviceId> DeviceListVM::selectedDeviceId() const {
     if (selected_ < 0 || std::cmp_greater_equal(selected_, rowIds_.size())) return std::nullopt;
-    return rowIds_[selected_];
+    return rowIds_[static_cast<std::size_t>(selected_)];
 }
 
 bool DeviceListVM::isHeader(int row) const {
     if (row < 0 || std::cmp_greater_equal(row, rowIds_.size())) return false;
     return !rowIds_[static_cast<std::size_t>(row)].has_value();
+}
+
+bool DeviceListVM::isMessage(int row) const {
+    if (row < 0 || std::cmp_greater_equal(row, rowIsMessage_.size())) return false;
+    return rowIsMessage_[static_cast<std::size_t>(row)];
 }
 
 std::optional<core::DeviceStatus> DeviceListVM::statusForRow(int row) const {

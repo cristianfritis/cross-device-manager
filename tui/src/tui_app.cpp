@@ -29,6 +29,7 @@
 #include "devmgr/app/snapshots_vm.hpp"
 #include "devmgr/app/status_line_vm.hpp"
 #include "devmgr/app/updates_vm.hpp"
+#include "devmgr/core/device_grouping.hpp"
 #include "devmgr/core/events.hpp"
 #include "devmgr/pal/platform_backends.hpp"
 #include "devmgr/runtime/delayed_scheduler.hpp"
@@ -208,21 +209,21 @@ int runTuiApp(bool selfTest, const Theme& theme) {
     Component deviceMenu;
     MenuOption deviceMenuOpt = MenuOption::Vertical();
     deviceMenuOpt.entries_option.transform = [&](const EntryState& s) {
-        const bool hasBadge = badgeForCriticality(listVm.criticalityForRow(s.index)).has_value();
-        const int kRowWidth = kLeftPaneWidth - kRowWidthMargin - (hasBadge ? kBadgeWidth : 0);
-        const std::string label = s.active ? revealLabel(s.label, kRowWidth) : s.label;
         // B1: every selection signal keys off the selected index and the list's
         // own focus, never off FTXUI's focused entry (the mouse moves that one
         // independently of `selected`, which is what split the marker, the bar
         // and the detail pane across three rows in pass 1).
         const bool listFocused = deviceMenu->Focused();
-        // Group headers and the "(no devices)" placeholder carry no status: mute
-        // them (§4.3), add no glyph, and never show the cursor on them (B3 — the
-        // snap below keeps the selection off them, and this makes the empty list,
-        // where nothing at all is selectable, render with no cursor).
+        // Group headers and feedback messages ("(no devices)" / "No devices
+        // match ...") carry no status and are never selectable: mute them
+        // (§4.3), add no glyph, never show the cursor on them (B3), and never
+        // horizontally reveal/scroll them — elide them statically in place.
         if (listVm.isHeader(s.index))
-            return views::renderDeviceRow(label, /*selected=*/false, listFocused, std::nullopt,
+            return views::renderDeviceRow(s.label, /*selected=*/false, listFocused, std::nullopt,
                                           Role::Muted, theme);
+        const bool hasBadge = badgeForCriticality(listVm.criticalityForRow(s.index)).has_value();
+        const int kRowWidth = kLeftPaneWidth - kRowWidthMargin - (hasBadge ? kBadgeWidth : 0);
+        const std::string label = s.active ? revealLabel(s.label, kRowWidth) : s.label;
         const auto status = listVm.statusForRow(s.index);
         return views::renderDeviceRow(label, s.active, listFocused, glyphForDeviceStatus(status),
                                       roleForDeviceStatus(status), theme,
@@ -626,20 +627,22 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         // whole Devices tab composition now lives in views::renderDevicesView;
         // the shell supplies the interactive component renders and the theme.
         const StatusRow status = statusRow();
-        return views::renderDevicesView({.activeTab = activeTab,
-                                         .filterInput = searchInput->Render(),
-                                         .deviceList = deviceMenu->Render(),
-                                         .detail = detailRenderer->Render(),
-                                         .statusText = status.text,
-                                         .leftPaneWidth = kLeftPaneWidth,
-                                         .statusRole = status.role,
-                                         .banner = daemonSentence,
-                                         .bannerRole = daemonBannerRole,
-                                         .bannerGlyph = daemonBannerGlyph,
-                                         .diagnosticLines = daemonDiagnostics,
-                                         .showDiagnostics = showDiagnostics,
-                                         .terminalWidth = term.dimx},
-                                        theme);
+        return views::renderDevicesView(
+            {.activeTab = activeTab,
+             .filterInput = searchInput->Render(),
+             .deviceList = deviceMenu->Render(),
+             .detail = detailRenderer->Render(),
+             .statusText = status.text,
+             .leftPaneWidth = kLeftPaneWidth,
+             .statusRole = status.role,
+             .banner = daemonSentence,
+             .bannerRole = daemonBannerRole,
+             .bannerGlyph = daemonBannerGlyph,
+             .diagnosticLines = daemonDiagnostics,
+             .showDiagnostics = showDiagnostics,
+             .terminalWidth = term.dimx,
+             .viewLabel = std::string(core::displayDeviceView(listVm.view()))},
+            theme);
     });
 
     // Single tab-entry path shared by the 'm' cycle and the direct 1/2/3
@@ -993,6 +996,11 @@ int runTuiApp(bool selfTest, const Theme& theme) {
             return false;  // menu / mouse
         }
         // ----- devices keys (activeTab == 0) -----
+        if (nav::shouldToggleDeviceView(activeTab, deviceMenu->Focused(), event)) {
+            listVm.toggleView();
+            detailDirty = true;
+            return true;
+        }
         if (event == Event::Character('e')) {  // list focused — the filter guard above ran
             const auto id = listVm.selectedDeviceId();
             if (!id) return true;

@@ -790,3 +790,251 @@ TEST(CliDevices, InventoryVerbsAreGatedOnTheEnumerationCapability) {
     auto listed = capable.invoke({});
     EXPECT_NE(listed.err.find("devmgr devices"), std::string::npos) << listed.err;
 }
+
+// ---- Checkpoint 3: devices list --filter and --view (cli-inventory spec) ----
+
+TEST(CliList, MalformedNewOptionsFailBeforeEnumerationOrChannelUse) {
+    struct BadCase {
+        std::vector<std::string> args;
+        std::string expectedErr;
+    };
+    const std::vector<BadCase> cases = {
+        {{"devices", "list", "--view"}, "devmgr: --view needs a value\n"},
+        {{"devices", "list", "--view", "--json"}, "devmgr: --view needs a value\n"},
+        {{"devices", "list", "--filter"}, "devmgr: --filter needs a value\n"},
+        {{"devices", "list", "--filter", "-x"}, "devmgr: --filter needs a value\n"},
+        {{"devices", "list", "--view", "bus", "--view", "driver"},
+         "devmgr: --view may only be specified once\n"},
+        {{"devices", "list", "--filter", "a", "--filter", "b"},
+         "devmgr: --filter may only be specified once\n"},
+        {{"devices", "list", "--view", "Driver"}, "devmgr: --view must be bus or driver\n"},
+        {{"devices", "list", "--view", "type"}, "devmgr: --view must be bus or driver\n"},
+        {{"devices", "list", "--view", ""}, "devmgr: --view must be bus or driver\n"},
+    };
+    for (const auto& c : cases) {
+        Inventory f;
+        f.enumerator.devices = {mouse()};
+        const auto before = f.enumerator.devices;
+        auto r = f.invoke(c.args);
+        EXPECT_EQ(r.code, cli::kUsage) << c.expectedErr;
+        EXPECT_TRUE(r.out.empty()) << r.out;
+        EXPECT_EQ(r.err, c.expectedErr);
+        EXPECT_EQ(f.enumerator.calls, 0);
+        EXPECT_EQ(f.channel.calls, 0);
+        EXPECT_EQ(f.enumerator.devices, before);
+    }
+}
+
+TEST(CliList, FlatFilterPreservesUnsortedOrderAndLegacyJsonAndIdempotentJson) {
+    Inventory f;
+    // Deliberately unsorted enumeration order (USB parent, USB child, PCI zeta, PCI alpha).
+    auto parent = mouse();
+    parent.id = devmgr::core::DeviceId{"usb-p"};
+    parent.name = "Logitech Hub";
+    parent.boundDriver = "usb";
+    parent.nativeId = "/sys/devices/pci0000:00/usb1/1-1";
+
+    auto child = mouse();
+    child.id = devmgr::core::DeviceId{"usb-c"};
+    child.name = "HID Mouse";
+    child.boundDriver = "usbhid";
+    child.parent = parent.id;
+    child.nativeId = "/sys/devices/pci0000:00/usb1/1-1/1-1:1.0";
+    child.hardwareId = "usb:v046DpC52Bic03";
+
+    devmgr::core::Device pciZ;
+    pciZ.id = devmgr::core::DeviceId{"pci-z"};
+    pciZ.bus = devmgr::core::BusType::Pci;
+    pciZ.name = "Zeta NIC";
+    pciZ.status = devmgr::core::DeviceStatus::Active;
+    pciZ.boundDriver = "e1000e";
+
+    devmgr::core::Device pciA;
+    pciA.id = devmgr::core::DeviceId{"pci-a"};
+    pciA.bus = devmgr::core::BusType::Pci;
+    pciA.name = "Alpha NIC";
+    pciA.status = devmgr::core::DeviceStatus::Active;
+    pciA.boundDriver = "e1000e";
+
+    f.enumerator.devices = {parent, child, pciZ, pciA};
+    const auto snapshotBefore = f.enumerator.devices;
+
+    // Empty filter produces identical bytes to no filter, and repeated --json is idempotent.
+    const auto plain = f.invoke({"devices", "list"});
+    const auto emptyFilter = f.invoke({"devices", "list", "--filter", ""});
+    EXPECT_EQ(plain.code, cli::kOk);
+    EXPECT_EQ(plain.out, emptyFilter.out);
+    EXPECT_TRUE(plain.err.empty());
+
+    const auto jsonOne = f.invoke({"devices", "list", "--json"});
+    const auto jsonTwo = f.invoke({"devices", "list", "--json", "--json"});
+    EXPECT_EQ(jsonOne.code, cli::kOk);
+    EXPECT_EQ(jsonOne.out, jsonTwo.out);
+
+    // Flat --filter preserves original unsorted order (pci-z before pci-a), no grouping/omission.
+    const auto flatHuman = f.invoke({"devices", "list", "--filter", "e1000e"});
+    EXPECT_EQ(flatHuman.code, cli::kOk);
+    EXPECT_TRUE(flatHuman.err.empty());
+    EXPECT_EQ(flatHuman.out,
+              "Zeta NIC  [PCI]  Active  pci-z\n"
+              "Alpha NIC  [PCI]  Active  pci-a\n");
+
+    const auto flatJson = f.invoke({"devices", "list", "--json", "--filter", "Logitech Hub"});
+    EXPECT_EQ(flatJson.code, cli::kOk);
+    EXPECT_TRUE(flatJson.err.empty());
+    const auto arr = nlohmann::json::parse(flatJson.out);
+    ASSERT_TRUE(arr.is_array());
+    ASSERT_EQ(arr.size(), 2U);
+    EXPECT_EQ(arr[0]["id"], "usb-p");  // parent NOT omitted in flat mode
+    EXPECT_EQ(arr[1]["id"], "usb-c");
+    EXPECT_EQ(arr[1]["name"], "HID Mouse");  // no suffix in flat mode or JSON
+
+    // Filter text is NOT trimmed: trailing space does not match "e1000e".
+    const auto untrimmed = f.invoke({"devices", "list", "--filter", "e1000e "});
+    EXPECT_EQ(untrimmed.code, cli::kOk);
+    EXPECT_EQ(untrimmed.out, "No devices match \"e1000e \"\n");
+    EXPECT_TRUE(untrimmed.err.empty());
+
+    EXPECT_EQ(f.channel.calls, 0);
+    EXPECT_EQ(f.enumerator.devices, snapshotBefore);
+}
+
+TEST(CliList, GroupedDriverHumanAndJsonPinSchemasOrderAndDuplicateNoDriver) {
+    Inventory f;
+    auto parent = mouse();
+    parent.id = devmgr::core::DeviceId{"usb-p"};
+    parent.name = "Logitech Hub";
+    parent.boundDriver = "usb";
+    parent.nativeId = "/sys/devices/pci0000:00/usb1/1-1";
+    parent.hardwareId = "usb:v046DpC52BPARENT";
+
+    auto child = mouse();
+    child.id = devmgr::core::DeviceId{"usb-c"};
+    child.name = "HID Mouse";
+    child.boundDriver = "usbhid";
+    child.parent = parent.id;
+    child.nativeId = "/sys/devices/pci0000:00/usb1/1-1/1-1:1.0";
+    child.hardwareId = "usb:v046DpC52Bic03";
+
+    devmgr::core::Device litNoDriver;
+    litNoDriver.id = devmgr::core::DeviceId{"d-lit"};
+    litNoDriver.bus = devmgr::core::BusType::Platform;
+    litNoDriver.name = "Literal Dev";
+    litNoDriver.status = devmgr::core::DeviceStatus::Active;
+    litNoDriver.boundDriver = "No driver";
+
+    devmgr::core::Device absentDriver;
+    absentDriver.id = devmgr::core::DeviceId{"d-abs"};
+    absentDriver.bus = devmgr::core::BusType::Platform;
+    absentDriver.name = "Absent Dev";
+    absentDriver.status = devmgr::core::DeviceStatus::Active;
+
+    devmgr::core::Device emptyDriver;
+    emptyDriver.id = devmgr::core::DeviceId{"d-emp"};
+    emptyDriver.bus = devmgr::core::BusType::Platform;
+    emptyDriver.name = "Empty Dev";
+    emptyDriver.status = devmgr::core::DeviceStatus::Active;
+    emptyDriver.boundDriver = "";
+
+    f.enumerator.devices = {parent, child, emptyDriver, absentDriver, litNoDriver};
+
+    // Human Driver output: omits parent, suffixes child before identity, groups ordered.
+    const auto human = f.invoke({"devices", "list", "--view", "driver"});
+    EXPECT_EQ(human.code, cli::kOk);
+    EXPECT_TRUE(human.err.empty());
+    EXPECT_EQ(human.out,
+              "── No driver ──\n"
+              "  Literal Dev  [Platform]  Active  d-lit\n"
+              "── usbhid ──\n"
+              "  HID Mouse — Logitech Hub  (046d:c52b · 1-1:1.0)  [USB]  Active  usb-c\n"
+              "── No driver ──\n"
+              "  Absent Dev  [Platform]  Active  d-abs\n"
+              "  Empty Dev  [Platform]  Active  d-emp\n");
+
+    // Grouped JSON: exact schema, unmodified device objects, distinct duplicate "No driver" groups.
+    const auto groupedJson = f.invoke({"devices", "list", "--json", "--view", "driver"});
+    EXPECT_EQ(groupedJson.code, cli::kOk);
+    EXPECT_TRUE(groupedJson.err.empty());
+    const auto groups = nlohmann::json::parse(groupedJson.out);
+    ASSERT_TRUE(groups.is_array());
+    ASSERT_EQ(groups.size(), 3U);
+
+    EXPECT_EQ(groups[0]["group"], "No driver");
+    ASSERT_EQ(groups[0]["devices"].size(), 1U);
+    EXPECT_EQ(groups[0]["devices"][0]["id"], "d-lit");
+    EXPECT_EQ(groups[0]["devices"][0]["driver"], "No driver");
+
+    EXPECT_EQ(groups[1]["group"], "usbhid");
+    ASSERT_EQ(groups[1]["devices"].size(), 1U);
+    EXPECT_EQ(groups[1]["devices"][0]["id"], "usb-c");
+    EXPECT_EQ(groups[1]["devices"][0]["name"], "HID Mouse");  // NOT suffixed in JSON
+
+    EXPECT_EQ(groups[2]["group"], "No driver");
+    ASSERT_EQ(groups[2]["devices"].size(), 2U);
+    EXPECT_EQ(groups[2]["devices"][0]["id"], "d-abs");
+    EXPECT_FALSE(groups[2]["devices"][0].contains("driver"));  // absent stays absent
+    EXPECT_EQ(groups[2]["devices"][1]["id"], "d-emp");
+    ASSERT_TRUE(groups[2]["devices"][1].contains("driver"));
+    EXPECT_EQ(groups[2]["devices"][1]["driver"], "");  // present-empty stays ""
+
+    // Parent-only filter retains parent under usb in Driver view.
+    const auto parentOnly =
+        f.invoke({"devices", "list", "--filter", "C52BPARENT", "--view", "driver"});
+    EXPECT_EQ(parentOnly.code, cli::kOk);
+    EXPECT_EQ(parentOnly.out,
+              "── usb ──\n"
+              "  Logitech Hub  (046d:c52b · 1-1)  [USB]  Active  usb-p\n");
+
+    // Explicit --view bus opts into grouped output in both human and JSON.
+    const auto busJson = f.invoke({"devices", "list", "--view", "bus", "--json"});
+    EXPECT_EQ(busJson.code, cli::kOk);
+    const auto busGroups = nlohmann::json::parse(busJson.out);
+    ASSERT_TRUE(busGroups.is_array());
+    ASSERT_EQ(busGroups.size(), 2U);
+    EXPECT_EQ(busGroups[0]["group"], "USB");
+    EXPECT_EQ(busGroups[1]["group"], "Platform");
+
+    EXPECT_EQ(f.channel.calls, 0);
+}
+
+TEST(CliList, EmptyInventoryNoMatchAndEnumerationFailureBehavior) {
+    // Empty inventory with filter -> "(no devices)\n" (human) and "[]\n" (JSON).
+    {
+        Inventory empty;
+        const auto h = empty.invoke({"devices", "list", "--filter", "foo", "--view", "driver"});
+        EXPECT_EQ(h.code, cli::kOk);
+        EXPECT_EQ(h.out, "(no devices)\n");
+        EXPECT_TRUE(h.err.empty());
+
+        const auto j =
+            empty.invoke({"devices", "list", "--filter", "foo", "--view", "driver", "--json"});
+        EXPECT_EQ(j.code, cli::kOk);
+        EXPECT_EQ(j.out, "[]\n");
+        EXPECT_TRUE(j.err.empty());
+    }
+
+    // Nonempty inventory with no match -> `No devices match "<text>"\n` (human) and "[]\n" (JSON).
+    {
+        Inventory f;
+        f.enumerator.devices = {mouse()};
+        const auto h = f.invoke({"devices", "list", "--filter", "nope", "--view", "driver"});
+        EXPECT_EQ(h.code, cli::kOk);
+        EXPECT_EQ(h.out, "No devices match \"nope\"\n");
+        EXPECT_TRUE(h.err.empty());
+
+        const auto j = f.invoke({"devices", "list", "--filter", "nope", "--json"});
+        EXPECT_EQ(j.code, cli::kOk);
+        EXPECT_EQ(j.out, "[]\n");
+        EXPECT_TRUE(j.err.empty());
+    }
+
+    // Enumeration failure still returns kFailed with empty stdout.
+    {
+        Inventory failing;
+        failing.enumerator.failure = Error{Error::Code::Io, "udev broken"};
+        const auto r = failing.invoke({"devices", "list", "--view", "driver", "--json"});
+        EXPECT_EQ(r.code, cli::kFailed);
+        EXPECT_TRUE(r.out.empty());
+        EXPECT_EQ(r.err, "devmgr: cannot read devices: udev broken\n");
+    }
+}

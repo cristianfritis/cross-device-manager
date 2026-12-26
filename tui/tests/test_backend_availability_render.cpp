@@ -294,9 +294,9 @@ TEST(BackendAvailabilityRender, HealthyDaemonRendersNoNoteAnywhere) {
     const Theme theme(ColorMode::Full, false);
     for (Size s : kSizes) {
         const std::array<ftxui::Screen, 3> healthy{
-            renderTo(views::renderDevicesView(devicesView(false, false), theme), s),
-            renderTo(views::renderModulesView(modulesView(false, false), theme), s),
-            renderTo(views::renderSnapshotsView(snapshotsView(false, false), theme), s)};
+            renderTo(views::renderDevicesView(devicesView(false, false, s.w), theme), s),
+            renderTo(views::renderModulesView(modulesView(false, false, s.w), theme), s),
+            renderTo(views::renderSnapshotsView(snapshotsView(false, false, s.w), theme), s)};
         for (const auto& screen : healthy) {
             EXPECT_FALSE(screenContains(screen, tests::kDevmgrdUnreachableSentence)) << "@" << s.w;
             EXPECT_FALSE(screenContains(screen, "-- Diagnostics --")) << "@" << s.w;

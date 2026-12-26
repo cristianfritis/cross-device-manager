@@ -21,8 +21,8 @@ using nav::routeFilterKey;
 // The full command-key union the legends bind across the four tabs, INCLUDING
 // the case twins: the filter is case-insensitive, so 'u' (unload/install) and
 // 'U' (unbind) are the same leak surface and both must type, not fire.
-constexpr std::array<const char*, 13> kCommandKeys{
-    {"r", "e", "U", "B", "q", "l", "u", "d", "s", "h", "x", "m", "/"}};
+constexpr std::array<const char*, 14> kCommandKeys{
+    {"r", "e", "U", "B", "q", "l", "u", "d", "s", "h", "x", "m", "/", "v"}};
 
 TEST(FilterRouting, EveryCommandKeyTypesIntoTheFilterAndNeverFires) {
     for (const char* k : kCommandKeys) {
@@ -72,6 +72,42 @@ TEST(FilterRouting, WhenNotFilteringCommandKeysFallThroughToCommands) {
     // Return/Escape are also live commands (quit, dismiss) when not filtering.
     EXPECT_EQ(routeFilterKey(false, ftxui::Event::Return), FilterKeyAction::NotFiltering);
     EXPECT_EQ(routeFilterKey(false, ftxui::Event::Escape), FilterKeyAction::NotFiltering);
+}
+
+TEST(FilterRouting, DeviceViewToggleIsScopedToDevicesListFocusAfterFilterRouting) {
+    const ftxui::Event keyV = ftxui::Event::Character("v");
+
+    // 1. On Devices with list focused (filter unfocused): routes to toggle, cycling Bus -> Driver
+    // -> Bus.
+    int viewState = 0;  // 0 = Bus, 1 = Driver
+    auto dispatchV = [&](int tab, bool filterFocused, bool listFocused) {
+        if (routeFilterKey(filterFocused, keyV) != FilterKeyAction::NotFiltering) return false;
+        if (nav::shouldToggleDeviceView(tab, listFocused, keyV)) {
+            viewState = 1 - viewState;
+            return true;
+        }
+        return false;
+    };
+
+    EXPECT_TRUE(dispatchV(/*tab=*/0, /*filterFocused=*/false, /*listFocused=*/true));
+    EXPECT_EQ(viewState, 1);
+    EXPECT_TRUE(dispatchV(/*tab=*/0, /*filterFocused=*/false, /*listFocused=*/true));
+    EXPECT_EQ(viewState, 0);
+
+    // 2. On Devices with filter focused: literal 'v' goes to Input, never toggles view.
+    EXPECT_EQ(routeFilterKey(true, keyV), FilterKeyAction::PassToInput);
+    EXPECT_FALSE(dispatchV(/*tab=*/0, /*filterFocused=*/true, /*listFocused=*/false));
+    EXPECT_EQ(viewState, 0);
+
+    // 3. On Devices without list focus: no toggle.
+    EXPECT_FALSE(dispatchV(/*tab=*/0, /*filterFocused=*/false, /*listFocused=*/false));
+    EXPECT_EQ(viewState, 0);
+
+    // 4. On Modules (1), Updates (2), and Snapshots (3): 'v' has no effect on Devices view.
+    for (int otherTab : {1, 2, 3}) {
+        EXPECT_FALSE(dispatchV(otherTab, /*filterFocused=*/false, /*listFocused=*/true));
+        EXPECT_EQ(viewState, 0);
+    }
 }
 
 }  // namespace

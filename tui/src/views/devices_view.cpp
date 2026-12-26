@@ -12,8 +12,10 @@ namespace devmgr::tui::views {
 
 namespace {
 std::vector<LegendEntry> devicesLegend(bool diagnosable) {
-    std::vector<LegendEntry> keys{"/=filter", "r=refresh", "e=enable/disable", "U=unbind",
-                                  "B=bind"};
+    std::vector<LegendEntry> keys{
+        {"/=filter", "/=filt"}, "v=view", {"r=refresh", "r=ref"}, {"e=enable/disable", "e=en/dis"},
+        {"U=unbind", "U=unb"},  "B=bind",
+    };
     if (diagnosable) keys.emplace_back("i=diagnostics", "i=diag");
     keys.emplace_back("q=quit");
     return keys;
@@ -37,9 +39,11 @@ ftxui::Element renderDevicesView(DevicesView v, const Theme& theme) {
     // banner and the diagnostics region below are the Updates view's, verbatim —
     // same rows, same order, same legend rule.
     const bool diagnosable = !v.diagnosticLines.empty();
+    const std::string title =
+        "Devices · " + (v.viewLabel.empty() ? std::string("Bus") : v.viewLabel) + " view";
     Elements top = {
         renderTabBar(v.activeTab, theme),
-        text(fitLegend("Devices", devicesLegend(diagnosable), v.terminalWidth)) | bold,
+        text(fitLegend(title, devicesLegend(diagnosable), v.terminalWidth)) | bold,
     };
     if (!v.banner.empty()) {
         std::string bannerLine = " ";

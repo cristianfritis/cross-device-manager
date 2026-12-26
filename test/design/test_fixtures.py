@@ -22,6 +22,7 @@ FIXTURE = "/src/test/design/fixtures/devices.umockdev"
 # count, so a fixture edit that drops a row fails loudly instead of passing.
 EXPECTED_NAMES = {
     "Fixture Root Hub",
+    "Fixture HID Interface",
     "Fixture Extremely Long Device Name For Elision Testing Across Both Surfaces 0123456789",
     "Fixture Deeply Nested Device",
     "Fixture Deauthorized Device",
@@ -29,6 +30,8 @@ EXPECTED_NAMES = {
 }
 LONG_NAME = "Fixture Extremely Long Device Name For Elision Testing Across Both Surfaces 0123456789"
 LONG_PATH = "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-3/1-3.1/1-3.1.4/1-3.1.4.2/1-3.1.4.2.7"
+HID_NAME = "Fixture HID Interface"
+HID_PATH = "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1:1.0"
 
 failures: list[str] = []
 
@@ -70,6 +73,24 @@ def test_device_fixture():
           "authorized=1 device still reports Active")
     check({d.get("bus", "") for d in devices} == {"USB", "PCI"},
           "both fixture buses are enumerated")
+
+    # Bind parent and child by name (not order or count) so Driver-view USB
+    # parent/child assertions rest on an exact flat-JSON relationship.
+    parent_matches = [d for d in devices if d.get("name") == "Fixture Root Hub"]
+    child_matches = [d for d in devices if d.get("name") == HID_NAME]
+    check(len(parent_matches) == 1 and len(child_matches) == 1,
+          "Fixture Root Hub and Fixture HID Interface each bind uniquely by name")
+    if len(parent_matches) == 1 and len(child_matches) == 1:
+        parent_dev = parent_matches[0]
+        child_dev = child_matches[0]
+        check(child_dev.get("identity") == HID_PATH,
+              "Fixture HID Interface has the nested USB interface syspath identity")
+        check(child_dev.get("identity") != parent_dev.get("identity"),
+              "Fixture HID Interface identity is distinct from Fixture Root Hub")
+        check(child_dev.get("driver") == "usbhid",
+              "Fixture HID Interface reports driver usbhid")
+        check(bool(child_dev.get("parent")) and child_dev.get("parent") == parent_dev.get("id"),
+              "Fixture HID Interface has nonempty parent matching Fixture Root Hub id")
 
 
 def _owns(name):

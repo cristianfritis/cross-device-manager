@@ -1,7 +1,9 @@
 #pragma once
+#include <span>
 #include <string>
 #include <vector>
 
+#include "devmgr/core/device_grouping.hpp"
 #include "devmgr/core/models.hpp"
 
 namespace devmgr::core {
@@ -25,5 +27,11 @@ std::string deviceToJson(const Device& device);
 // a successful query that found nothing, which is a different fact from a
 // failed one and is why enumeration failure never reaches this function.
 std::string deviceListToJson(const std::vector<Device>& devices);
+
+// A JSON array of {"group":"<heading>","devices":[<device object>, ...]}
+// entries in the given group and row order, using the exact device object
+// serializer unchanged (no list label decoration). Empty groups yield `[]`.
+std::string deviceGroupsToJson(std::span<const Device> devices,
+                               std::span<const DeviceGroup> groups);
 
 }  // namespace devmgr::core

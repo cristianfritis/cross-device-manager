@@ -9,7 +9,7 @@ Without it the harness enumerates the **host's** devices through libudev, so
 every captured surface is machine-specific and the `docs/DESIGN.md` §12.2
 long-name / long-path rows are exercised only if the machine happens to have
 such hardware. `umockdev-run -d` replaces `/sys` for the wrapped process, so the
-app sees exactly these five devices and nothing of the host.
+app sees exactly these six devices and nothing of the host.
 
 Field derivation is per `platform/linux/src/udev_device_mapper.cpp`:
 
@@ -20,14 +20,19 @@ Field derivation is per `platform/linux/src/udev_device_mapper.cpp`:
 | `productId` | `ID_MODEL_ID`, `idProduct` attr |
 | `status` | `Disabled` when a usb device has `authorized == "0"` |
 
-The five records and what each exercises:
+The six records and what each exercises:
 
-1. `1-1` — an ordinary USB device.
-2. `1-2` — the **long-name** row: an 86-character model name, for elision on
+1. `1-1` — an ordinary USB device (`DRIVER=usb`), acting as the composite USB
+   parent omitted in unfiltered Driver view when its interface is present.
+2. `1-1:1.0` — a directly nested USB interface (`DEVTYPE=usb_interface`,
+   `DRIVER=usbhid`, distinct fixture-owned `MODALIAS`) named
+   `Fixture HID Interface`, exercising Driver-view grouping under `usbhid`,
+   USB parent omission, and Driver parent-context suffixing.
+3. `1-2` — the **long-name** row: an 86-character model name, for elision on
    both surfaces.
-3. `1-3.1.4.2.7` — the **long-path** row: a deeply nested syspath.
-4. `1-4` — `authorized=0`, so the mapper reports `Disabled` rather than `Active`.
-5. `0000:00:02.0` — a PCI device, so bus grouping is exercised with more than
+4. `1-3.1.4.2.7` — the **long-path** row: a deeply nested syspath.
+5. `1-4` — `authorized=0`, so the mapper reports `Disabled` rather than `Active`.
+6. `0000:00:02.0` — a PCI device, so bus grouping is exercised with more than
    one bus.
 
 Enumeration matches subsystems `pci`, `usb`, `platform`, `virtio`

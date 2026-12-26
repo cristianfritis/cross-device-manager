@@ -333,6 +333,217 @@ def check_devices_reach_both_surfaces(gui_dir, tui_dir, fails):
                       f"'{probe}' is on the {where} Devices surface but not the other")
 
 
+def _find_showing_by_role_and_name(node, role, name):
+    for n in showing(node):
+        if n["role"] == role and n["name"] == name:
+            return n
+    return None
+
+
+def _tree_contains_role_and_name(node, role, name):
+    if node["role"] == role and node["name"] == name:
+        return True
+    return any(_tree_contains_role_and_name(c, role, name) for c in node["children"])
+
+
+def _find_showing_driver_view_combo(tree):
+    """Locate the showing Devices view combo box in Driver state.
+
+    Qt6 QAccessibleComboBox exposes currentText() as its AT-SPI name ('Driver'),
+    while its popup list carries both 'Bus' and 'Driver' list items.
+    """
+    for n in showing(tree):
+        if n["role"] != "combo box":
+            continue
+        if (_tree_contains_role_and_name(n, "list item", "Bus")
+                and _tree_contains_role_and_name(n, "list item", "Driver")):
+            if n["name"] in {"Driver", "Device view"}:
+                return n
+    return None
+
+
+def _gui_devices_list_rows(tree):
+    """Return ONLY showing list-item names from the Devices list widget.
+
+    Excludes filter input and detail pane so text fragments elsewhere on screen
+    can never count as a device-row match.
+    """
+    lst = _find_showing_by_role_and_name(tree, "list", "Devices")
+    if lst is None:
+        return None
+    return [n["name"] for n in showing(lst) if n["role"] == "list item"]
+
+
+def _strip_tui_row_prefix(cell):
+    """Strip selection marker, status glyph, criticality badge, and leading space."""
+    s = cell.strip()
+    if s.startswith(">"):
+        s = s[1:].lstrip()
+    if s and s[0] in {"●", "○", "◌", "+", "-", "?"}:
+        s = s[1:].lstrip()
+    if s and s[0] in {"#", "~"}:
+        s = s[1:].lstrip()
+    return s
+
+
+def _tui_left_pane_list_rows(pane_text):
+    """Extract ONLY the visible device-list rows inside the TUI left pane.
+
+    Bounded vertically between the filter separator and the bottom frame border,
+    and horizontally inside the first vertical-bar column, so header, filter,
+    detail pane, and status bar text can never satisfy a device-row check.
+    """
+    lines = pane_text.splitlines()
+    in_list = False
+    rows = []
+    for ln in lines:
+        if not ln:
+            continue
+        border_ch = ln[0]
+        if not in_list:
+            if border_ch == "├":
+                in_list = True
+                continue
+            if border_ch in {"│", "+"}:
+                end = ln.find(border_ch, 1)
+                if end != -1:
+                    inner = ln[1:end].strip()
+                    if inner and set(inner) <= {"─", "-"}:
+                        in_list = True
+            continue
+        if border_ch == "└":
+            break
+        if border_ch in {"│", "+"}:
+            end = ln.find(border_ch, 1)
+            if end == -1:
+                continue
+            cell = ln[1:end]
+            stripped_cell = cell.strip()
+            if border_ch == "+" and stripped_cell and set(stripped_cell) <= {"+", "-"}:
+                break
+            text = _strip_tui_row_prefix(cell)
+            if text:
+                rows.append(text)
+    return rows
+
+
+def _heading_name(row_text):
+    """Extract group heading name from core::groupHeadingRow ('── <name> ──')."""
+    s = row_text.strip()
+    if s.startswith("── ") and s.endswith(" ──"):
+        return s[3:-3].strip()
+    return None
+
+
+def _check_driver_rows(rows, surface_label, fails, require_full_parent=False):
+    """Assert Driver-view group header, child row, parent context, and parent omission."""
+    stripped = [r.strip() for r in rows]
+    hdr_idx = None
+    for idx, s in enumerate(stripped):
+        if _heading_name(s) == "usbhid":
+            hdr_idx = idx
+            break
+    if hdr_idx is None:
+        fails.add("driver-view",
+                  f"{surface_label}: '── usbhid ──' group header missing from Devices list rows")
+        return False
+
+    # Collect rows under '── usbhid ──' until the next group header.
+    under_usbhid = []
+    for s in stripped[hdr_idx + 1:]:
+        if _heading_name(s) is not None:
+            break
+        under_usbhid.append(s)
+
+    child_rows = [r for r in under_usbhid if r.startswith("Fixture HID")]
+    if not child_rows:
+        fails.add("driver-view",
+                  f"{surface_label}: no visible child row starting with 'Fixture HID' under 'usbhid'")
+        return False
+
+    parent_token = "— Fixture Root" if require_full_parent else "— Fixture"
+    if not any(parent_token in r for r in child_rows):
+        fails.add("driver-view",
+                  f"{surface_label}: visible 'Fixture HID' child row lacks Driver parent context "
+                  f"('{parent_token}') -- got {child_rows[0]!r}")
+
+    # Check parent omission BY DEVICE ROW (a row starting with the parent's name),
+    # never by absence of the name echoed inside a child's Driver parent suffix.
+    omitted_parent_rows = [s for s in stripped if s.startswith("Fixture Root Hub")]
+    if omitted_parent_rows:
+        fails.add("driver-view",
+                  f"{surface_label}: eligible USB parent 'Fixture Root Hub' was not omitted "
+                  f"as a device row -- got {omitted_parent_rows[0]!r}")
+    return True
+
+
+def check_driver_view(pdir, posture, fails):
+    """Verify separate Driver-view captures across GUI and TUI pairs on one posture."""
+    driver_pairs = [
+        ((1024, 640), (120, 32)),
+        ((1024, 640), (100, 28)),
+        ((800, 520), (80, 24)),
+    ]
+    gui_checked = {}
+    tui_checked = {}
+
+    for (gw, gh) in {(g[0], g[1]) for g, _ in driver_pairs}:
+        gpath = f"{pdir}/gui/{gw}x{gh}/gui-Devices-driver.json"
+        label = f"{posture} GUI@{gw}x{gh} Driver"
+        if not os.path.exists(gpath):
+            fails.add("driver-view", f"{label}: capture file missing ({gpath})")
+            gui_checked[(gw, gh)] = False
+            continue
+        tree = load(gpath)
+        combo = _find_showing_driver_view_combo(tree)
+        if combo is None:
+            fails.add("driver-view", f"{label}: showing view combo box in Driver state missing")
+            gui_checked[(gw, gh)] = False
+            continue
+        rows = _gui_devices_list_rows(tree)
+        if rows is None:
+            fails.add("driver-view", f"{label}: showing 'Devices' list widget missing")
+            gui_checked[(gw, gh)] = False
+            continue
+        gui_checked[(gw, gh)] = _check_driver_rows(rows, label, fails, require_full_parent=True)
+
+    for (tw, th) in {(t[0], t[1]) for _, t in driver_pairs}:
+        col_path = f"{pdir}/tui/{tw}x{th}/tui-Devices-driver.txt"
+        nc_path = f"{pdir}/tui/{tw}x{th}/tui-Devices-driver-nocolor.txt"
+        pair_ok = True
+        for variant, tpath in (("color", col_path), ("nocolor", nc_path)):
+            label = f"{posture} TUI@{tw}x{th} ({variant}) Driver"
+            if not os.path.exists(tpath):
+                fails.add("driver-view", f"{label}: capture file missing ({tpath})")
+                pair_ok = False
+                continue
+            pane = open(tpath).read()
+            if "Devices · Driver view" not in pane:
+                fails.add("driver-view", f"{label}: title does not show 'Devices · Driver view'")
+                pair_ok = False
+                continue
+            keys, line = legend_keys(pane)
+            for req in ("v", "q"):
+                if req not in keys:
+                    fails.add("driver-view",
+                              f"{label}: legend missing '{req}=' shortcut -- got '{line}'")
+            rows = _tui_left_pane_list_rows(pane)
+            if not _check_driver_rows(rows, label, fails, require_full_parent=False):
+                pair_ok = False
+        if os.path.exists(col_path) and os.path.exists(nc_path):
+            if _without_focused_row(open(col_path).read()) != _without_focused_row(open(nc_path).read()):
+                fails.add("color-independence",
+                          f"{posture} Devices-driver@{tw}x{th}: text differs between coloured "
+                          f"and NO_COLOR renders")
+        tui_checked[(tw, th)] = pair_ok
+
+    for gsize, tsize in driver_pairs:
+        if not (gui_checked.get(gsize) and tui_checked.get(tsize)):
+            fails.add("driver-view-parity",
+                      f"{posture}: Driver parity incomplete for GUI {gsize[0]}x{gsize[1]} "
+                      f"vs TUI {tsize[0]}x{tsize[1]}")
+
+
 def check_posture_actually_differs(root, fails):
     """The two postures must produce different surfaces.
 
@@ -395,6 +606,7 @@ def main(root):
                                            f"{troot}/120x32", fails)
                 check_devices_reach_both_surfaces(f"{pdir}/gui/1024x640",
                                                   f"{troot}/120x32", fails)
+        check_driver_view(pdir, posture, fails)
 
     check_posture_actually_differs(root, fails)
 
