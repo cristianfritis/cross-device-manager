@@ -18,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-#include "devmgr/core/device.hpp"
+#include "devmgr/core/models.hpp"
 #include "devmgr/platform/windows/windows_device_facts.hpp"
 #include "devmgr/platform/windows/windows_device_mapper.hpp"
 #include "windows_text.hpp"
