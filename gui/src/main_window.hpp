@@ -27,6 +27,8 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QListView;
+class QShowEvent;
+class QSplitter;
 class QStackedWidget;
 class QTabWidget;
 class QTextEdit;
@@ -128,9 +130,16 @@ class MainWindow final : public QMainWindow {
     QLabel* devicesDiagnosticLabel() const { return devicesDiagnosticLabel_; }
     QToolButton* modulesDetailsButton() const { return modulesDetailsButton_; }
     QLabel* modulesDiagnosticLabel() const { return modulesDiagnosticLabel_; }
+    QSplitter* devicesSplitter() const { return devicesSplitter_; }
+    QSplitter* modulesSplitter() const { return modulesSplitter_; }
+    QSplitter* updatesSplitter() const { return updatesSplitter_; }
+    QSplitter* snapshotsSplitter() const { return snapshotsSplitter_; }
+    QAction* copyDeviceIdentityAction() const { return copyDeviceIdentityAction_; }
+    QAction* copyDetailValueAction(int tab) const;
 
    protected:
     void closeEvent(QCloseEvent* event) override;  // spec §5.5 quit guard: installActive()
+    void showEvent(QShowEvent* event) override;    // one-shot initial splitter sizing
 
    private:
     bool askConfirm(const QString& prompt);
@@ -163,6 +172,12 @@ class MainWindow final : public QMainWindow {
     void updateDevicesDisclosure();
     void updateModulesBannerLabel();  // bannerLine() text + role weight/glyph (§14 F2)
     void updateModulesDisclosure();
+    void configureDetailTree(QTreeWidget* tree, QAction*& copyActionOut, bool includeDeviceIdCopy);
+    void updateDetailCopyAction(QTreeWidget* tree, QAction* copyAction);
+    void copySelectedDetailValue(QTreeWidget* tree);
+    void copySelectedDeviceIdentity();
+    void showCopyStatus(const QString& message);
+    void applyInitialSplitterSizes();
 
     // One availability banner row: the sentence, a keyboard-reachable `Details`
     // disclosure at the trailing edge, and the region it reveals underneath.
@@ -223,10 +238,24 @@ class MainWindow final : public QMainWindow {
     QToolButton* snapshotsDetailsButton_ = nullptr;
     QLabel* snapshotsDiagnosticLabel_ = nullptr;
     QLabel* devicesBannerLabel_ = nullptr;
+    QWidget* devicesBannerRow_ = nullptr;
     QToolButton* devicesDetailsButton_ = nullptr;
     QLabel* devicesDiagnosticLabel_ = nullptr;
+    QWidget* modulesBannerRow_ = nullptr;
     QToolButton* modulesDetailsButton_ = nullptr;
     QLabel* modulesDiagnosticLabel_ = nullptr;
+    QWidget* updatesBannerRow_ = nullptr;
+    QWidget* snapshotsBannerRow_ = nullptr;
+    QSplitter* devicesSplitter_ = nullptr;
+    QSplitter* modulesSplitter_ = nullptr;
+    QSplitter* updatesSplitter_ = nullptr;
+    QSplitter* snapshotsSplitter_ = nullptr;
+    bool initialSplittersApplied_ = false;
+    QAction* copyDeviceIdentityAction_ = nullptr;
+    QAction* devicesCopyValueAction_ = nullptr;
+    QAction* modulesCopyValueAction_ = nullptr;
+    QAction* updatesCopyValueAction_ = nullptr;
+    QAction* snapshotsCopyValueAction_ = nullptr;
     QAction* createSnapshotAction_ = nullptr;
     QAction* restoreSnapshotAction_ = nullptr;
     QAction* deleteSnapshotAction_ = nullptr;

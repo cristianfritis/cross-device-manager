@@ -9,7 +9,6 @@
 #include <iostream>
 #include <optional>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -156,7 +155,7 @@ int runTuiApp(bool selfTest, const Theme& theme) {
             });
         });
 
-    static constexpr int kLeftPaneWidth = 44;
+    auto devicesPaneWidth = [&] { return views::devicesLeftPaneWidth(screen.dimx()); };
     // Modules/Updates/Snapshots use a wider left pane than Devices (their rows
     // carry longer identifiers); shared here so the three views stay in step.
     // Computed from the LIVE terminal width, not fixed: a hard 72 left the
@@ -165,45 +164,34 @@ int runTuiApp(bool selfTest, const Theme& theme) {
     auto widePaneWidth = [&] { return views::wideLeftPaneWidth(screen.dimx()); };
 
     std::string filter;
+    const std::string deviceFilterPlaceholder = "filter devices" + std::string(theme.ellipsis());
     InputOption inputOpt;
     inputOpt.content = &filter;
-    inputOpt.placeholder = "filter devices…";
+    inputOpt.placeholder = deviceFilterPlaceholder;
     inputOpt.on_change = [&] { listVm.setFilter(filter); };
     auto searchInput = Input(inputOpt);
 
-    // Bounded reveal of an overflowing selected row (design Decision 9, R3).
-    // Pass 1 loop-scrolled the Devices row forever (`tick % cycle`), which is
-    // exactly the idle decoration DESIGN.md §4.5 forbids and needs a redraw loop
-    // that never stops. The reveal now slides once and RESTS: the pure offset
-    // maths lives in render_util, and this tick counter is the single live time
-    // source — reset whenever the selection moves, and advanced only while
-    // `revealRunning` says an overflowing row is selected and not yet at rest.
-    // All four lists share it, not just Devices.
-    int revealTick = 0;                      // UI thread only (render + tick event)
-    std::atomic<bool> revealRunning{false};  // render thread → ticker thread
-    // (tab, selected row) the current reveal belongs to; a change restarts it.
-    std::pair<int, int> revealKey{-1, -1};
-    const Event kRevealTick = Event::Special("devmgr-reveal-tick");
-    // Two narrower than the pane: the border, the "> " prefix and the scroll
-    // affordance, plus a glyph+space for the lists that carry a status glyph.
-    static constexpr int kRowWidthMargin = 6;
-    // Tracks the pane, so the bounded reveal windows a row to the width the row
-    // is actually given — a fixed 66 here would window past the pane's right
-    // edge at 80 columns and the tail would never come into view.
-    auto wideRowWidth = [&] { return widePaneWidth() - kRowWidthMargin; };
-    // A criticality badge costs the row its glyph plus a space (R4).
-    static constexpr int kBadgeWidth = 2;
-    // Windows `label` for the selected row of a list whose rows are `rowWidth`
-    // cells wide, and reports (via revealRunning) whether the reveal still has
-    // somewhere to go. Non-selected rows are not windowed at all: render::menuRow
-    // elides them on the right.
-    auto revealLabel = [&](const std::string& label, int rowWidth) {
-        const int maxOffset = render::revealMaxOffset(label, rowWidth);
-        if (maxOffset == 0) return label;  // fits: static, no ticker
-        const int offset = render::revealOffset(revealTick, maxOffset);
-        if (offset < maxOffset) revealRunning = true;
-        return render::revealWindow(label, rowWidth, offset);
+    bool detailFocused = false;
+    int deviceDetailScroll = 0;
+    int moduleDetailScroll = 0;
+    int updatesDetailScroll = 0;
+    int snapshotsDetailScroll = 0;
+    int activeTab = 0;  // 0 = devices, 1 = modules, 2 = updates, 3 = snapshots
+
+    auto detailInteriorWidth = [&](int tab) {
+        const Dimensions term = Terminal::Size();
+        const int leftW = tab == 0 ? devicesPaneWidth() : widePaneWidth();
+        // Two border columns per pane (left + detail).
+        return std::max(1, term.dimx - leftW - 4);
     };
+    auto detailViewportHeight = [&](int tab) {
+        const Dimensions term = Terminal::Size();
+        // Tab bar (1) + legend (1) + hsep (1) + detail borders (2) + status (1) = 6,
+        // plus 1-2 rows for banners when present.
+        const int chrome = (tab == 2) ? 8 : 7;
+        return std::max(1, term.dimy - chrome);
+    };
+
     // Declared before the option so the entry transform can ask the menu whether
     // it owns the keyboard (B1); assigned immediately below.
     Component deviceMenu;
@@ -213,17 +201,21 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         // own focus, never off FTXUI's focused entry (the mouse moves that one
         // independently of `selected`, which is what split the marker, the bar
         // and the detail pane across three rows in pass 1).
-        const bool listFocused = deviceMenu->Focused();
+        const bool listFocused = deviceMenu->Focused() && !detailFocused;
         // Group headers and feedback messages ("(no devices)" / "No devices
         // match ...") carry no status and are never selectable: mute them
         // (§4.3), add no glyph, never show the cursor on them (B3), and never
         // horizontally reveal/scroll them — elide them statically in place.
-        if (listVm.isHeader(s.index))
-            return views::renderDeviceRow(s.label, /*selected=*/false, listFocused, std::nullopt,
-                                          Role::Muted, theme);
-        const bool hasBadge = badgeForCriticality(listVm.criticalityForRow(s.index)).has_value();
-        const int kRowWidth = kLeftPaneWidth - kRowWidthMargin - (hasBadge ? kBadgeWidth : 0);
-        const std::string label = s.active ? revealLabel(s.label, kRowWidth) : s.label;
+        if (listVm.isHeader(s.index)) {
+            return views::renderDeviceRow(render::formatChrome(s.label, theme), /*selected=*/false,
+                                          listFocused, std::nullopt, Role::Muted, theme);
+        }
+        // DeviceListVM prefixes device rows with "  " for GUI list indentation;
+        // the TUI already aligns rows through its explicit cursor/status/badge
+        // slot gutter in renderDeviceRow(). Degrade only UI chrome separators
+        // (" — ", " · ") while preserving hardware names verbatim.
+        const std::string raw = s.label.starts_with("  ") ? s.label.substr(2) : s.label;
+        const std::string label = render::formatChrome(raw, theme);
         const auto status = listVm.statusForRow(s.index);
         return views::renderDeviceRow(label, s.active, listFocused, glyphForDeviceStatus(status),
                                       roleForDeviceStatus(status), theme,
@@ -239,17 +231,23 @@ int runTuiApp(bool selfTest, const Theme& theme) {
     // per frame copies the selected Device (properties map included) out of
     // the model every time — cache until selection or model changes instead.
     std::optional<core::DeviceId> detailForId;
-    std::vector<std::string> detailLines;
+    app::DetailDocument detailDoc;
     bool detailDirty = true;
 
     auto detailRenderer = Renderer([&] {
         const auto id = listVm.selectedDeviceId();
         if (detailDirty || id != detailForId) {
-            detailLines = detailVm.lines(id);
+            if (id != detailForId) deviceDetailScroll = 0;
+            detailDoc = detailVm.detailDocument(id);
             detailForId = id;
             detailDirty = false;
         }
-        return views::renderDetailPane(detailLines, theme);
+        return views::renderDetailDocument(detailDoc,
+                                           {.scrollOffset = deviceDetailScroll,
+                                            .focused = detailFocused && activeTab == 0,
+                                            .interiorWidth = detailInteriorWidth(0),
+                                            .viewportHeight = detailViewportHeight(0)},
+                                           theme);
     });
 
     auto layout = Container::Horizontal({leftPane, detailRenderer});
@@ -265,10 +263,9 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         // R4: the criticality badge is its own element with its own warning
         // role, so it never recolours the signature cell inside the label.
         const auto badge = badgeForCriticality(modulesVm.criticalityForRow(s.index));
-        const int rowWidth = badge ? wideRowWidth() - kBadgeWidth : wideRowWidth();
-        const std::string label = selected ? revealLabel(s.label, rowWidth) : s.label;
-        return render::menuRow(label, selected, modulesMenu->Focused(), std::nullopt,
-                               roleForSignature(sig), theme, badge);
+        return views::renderModuleRow(render::formatChrome(s.label, theme), selected,
+                                      modulesMenu->Focused() && !detailFocused,
+                                      roleForSignature(sig), theme, badge);
     };
     modulesMenu = Menu(&modulesVm.rowsRef(), &modulesVm.selectedRef(), modulesMenuOpt);
     std::string bannerText;  // computed on tab entry — banner() reads sysfs, never per frame
@@ -280,25 +277,40 @@ int runTuiApp(bool selfTest, const Theme& theme) {
     std::optional<render::Glyph> updatesBannerGlyph;
     std::vector<std::string> updatesDiagnostics;
     bool showDiagnostics = false;  // `i` toggle; inert while updatesDiagnostics is empty
-    // devmgrd's note, recomputed alongside each tab's banner. Every view that
-    // the daemon feeds reads THIS — one shared BackendStatusVM behind it, so a
-    // single transition is logged once no matter how many tabs are watching.
+    // devmgrd's note, read from the shared Devmgrd status source via
+    // DeviceListVM::availabilityNotes() — NEVER from snapshotsVm, so an
+    // unsupported Snapshots feature on a healthy-daemon host cannot mask daemon
+    // health or emit a false daemon warning on Devices/Modules.
     std::optional<Role> daemonBannerRole;
     std::optional<render::Glyph> daemonBannerGlyph;
     std::vector<std::string> daemonDiagnostics;
     std::string daemonSentence;  // "" while devmgrd is serving
+    // Snapshots carries its own note (either Snapshots unsupported at Info or
+    // Devmgrd unreachable/degraded at Warning).
+    std::optional<Role> snapshotsBannerRole;
+    std::optional<render::Glyph> snapshotsBannerGlyph;
+    std::vector<std::string> snapshotsDiagnostics;
     auto refreshDaemonNote = [&] {
-        const auto notes = snapshotsVm.availabilityNotes();  // devmgrd only
-        daemonDiagnostics = app::diagnosticLines(notes);
-        if (notes.empty()) {
+        const auto devmgrdNotes = listVm.availabilityNotes();
+        daemonDiagnostics = app::diagnosticLines(devmgrdNotes);
+        if (devmgrdNotes.empty()) {
             daemonBannerRole.reset();
             daemonBannerGlyph.reset();
             daemonSentence.clear();
-            return;
+        } else {
+            daemonSentence = devmgrdNotes.front().text;
+            daemonBannerRole = roleForSeverity(devmgrdNotes.front().role);
+            daemonBannerGlyph = render::Glyph::Unavailable;
         }
-        daemonSentence = notes.front().text;
-        daemonBannerRole = roleForSeverity(notes.front().role);
-        daemonBannerGlyph = render::Glyph::Unavailable;
+        const auto snapNotes = snapshotsVm.availabilityNotes();
+        snapshotsDiagnostics = app::diagnosticLines(snapNotes);
+        if (snapNotes.empty()) {
+            snapshotsBannerRole.reset();
+            snapshotsBannerGlyph.reset();
+        } else {
+            snapshotsBannerRole = roleForSeverity(snapNotes.front().role);
+            snapshotsBannerGlyph = render::Glyph::Unavailable;
+        }
     };
     // The TUI half of the GUI's gateOnDaemon (gui/src/main_window.cpp): every verb
     // that reaches the system through devmgrd cannot run while devmgrd is not
@@ -344,9 +356,10 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         updatesBannerGlyph = render::Glyph::Unavailable;
     };
     std::string moduleFilter;
+    const std::string moduleFilterPlaceholder = "filter modules" + std::string(theme.ellipsis());
     InputOption modFilterOpt;
     modFilterOpt.content = &moduleFilter;
-    modFilterOpt.placeholder = "filter modules…";
+    modFilterOpt.placeholder = moduleFilterPlaceholder;
     modFilterOpt.on_change = [&] { modulesVm.setFilter(moduleFilter); };
     auto moduleFilterInput = Input(modFilterOpt);
 
@@ -355,17 +368,23 @@ int runTuiApp(bool selfTest, const Theme& theme) {
     // app/src/modules_vm.cpp:225-231), and FTXUI re-renders on every event —
     // cache exactly like the devices detail pane above (tui_app.cpp:113-133).
     std::optional<std::string> modDetailForName;
-    std::vector<std::string> modDetailLines;
+    app::DetailDocument modDetailDoc;
     bool modDetailDirty = true;
 
     auto moduleDetail = Renderer([&] {
         const auto name = modulesVm.selectedModule();
         if (modDetailDirty || name != modDetailForName) {
-            modDetailLines = modulesVm.detailLines();
+            if (name != modDetailForName) moduleDetailScroll = 0;
+            modDetailDoc = modulesVm.detailDocument();
             modDetailForName = name;
             modDetailDirty = false;
         }
-        return views::renderDetailPane(modDetailLines, theme);
+        return views::renderDetailDocument(modDetailDoc,
+                                           {.scrollOffset = moduleDetailScroll,
+                                            .focused = detailFocused && activeTab == 1,
+                                            .interiorWidth = detailInteriorWidth(1),
+                                            .viewportHeight = detailViewportHeight(1)},
+                                           theme);
     });
     auto modulesPane = Container::Vertical({moduleFilterInput, modulesMenu});
     auto modulesLayout = Container::Horizontal({modulesPane, moduleDetail});
@@ -380,40 +399,40 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         // never takes the cursor (B3).
         const auto state = updatesVm.stateForRow(s.index);
         const bool selected = s.active && state.has_value();
-        const std::string label = selected ? revealLabel(s.label, wideRowWidth()) : s.label;
-        return render::menuRow(label, selected, updatesMenu->Focused(), std::nullopt,
-                               roleForUpdateState(state), theme);
+        return render::menuRow(s.label, selected, updatesMenu->Focused() && !detailFocused,
+                               std::nullopt, roleForUpdateState(state), theme);
     };
     updatesMenu = Menu(&updatesVm.rowsRef(), &updatesVm.selectedRef(), updatesMenuOpt);
 
-    // detailLines() is cheap (no disk/D-Bus I/O — it reads the last snapshot_,
-    // T10), but still cache like the devices/modules panes above: cheap or
-    // not, no work belongs in Render() that a stale cache could avoid, and it
-    // keeps this pane consistent with the other two. Identity is the row
-    // index (UpdatesVM exposes no stable selected-candidate accessor); a
-    // rebuild that moves the same candidate to a new index just recomputes
-    // once, which is harmless.
-    int updDetailForIndex = -1;
-    std::vector<std::string> updDetailLines;
+    std::optional<std::string> updDetailForId;
+    app::DetailDocument updDetailDoc;
     bool updDetailDirty = true;
 
     auto updatesDetail = Renderer([&] {
-        const int idx = updatesVm.selectedRef();
-        if (updDetailDirty || idx != updDetailForIndex) {
-            updDetailLines = updatesVm.detailLines();
-            updDetailForIndex = idx;
+        const auto cid = updatesVm.selectedCandidateId();
+        if (updDetailDirty || cid != updDetailForId) {
+            if (cid != updDetailForId) updatesDetailScroll = 0;
+            updDetailDoc = updatesVm.detailDocument();
+            updDetailForId = cid;
             updDetailDirty = false;
         }
-        return views::renderDetailPane(updDetailLines, theme);
+        return views::renderDetailDocument(updDetailDoc,
+                                           {.scrollOffset = updatesDetailScroll,
+                                            .focused = detailFocused && activeTab == 2,
+                                            .interiorWidth = detailInteriorWidth(2),
+                                            .viewportHeight = detailViewportHeight(2)},
+                                           theme);
     });
     auto updatesLayout = Container::Horizontal({updatesMenu, updatesDetail});
 
     // Snapshots tab (backup-rollback-engine, snapshot-ui spec). beta-06 task
     // 3.2 gives it the same filter interaction as Devices/Modules.
     std::string snapshotFilter;
+    const std::string snapshotFilterPlaceholder =
+        "filter snapshots" + std::string(theme.ellipsis());
     InputOption snapFilterOpt;
     snapFilterOpt.content = &snapshotFilter;
-    snapFilterOpt.placeholder = "filter snapshots…";
+    snapFilterOpt.placeholder = snapshotFilterPlaceholder;
     snapFilterOpt.on_change = [&] { snapshotsVm.setFilter(snapshotFilter); };
     auto snapshotFilterInput = Input(snapFilterOpt);
 
@@ -426,18 +445,16 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         // never takes the cursor (B3).
         const auto health = snapshotsVm.healthForRow(s.index);
         const bool selected = s.active && health.has_value();
-        const std::string label = selected ? revealLabel(s.label, wideRowWidth()) : s.label;
-        return render::menuRow(label, selected, snapshotsMenu->Focused(), std::nullopt,
+        return render::menuRow(s.label, selected, snapshotsMenu->Focused() && !detailFocused,
+                               std::nullopt,
                                roleForSnapshotRow(health, snapshotsVm.isHeadRow(s.index),
                                                   snapshotsVm.isLastGoodRow(s.index)),
                                theme);
     };
     snapshotsMenu = Menu(&snapshotsVm.rowsRef(), &snapshotsVm.selectedRef(), snapshotsMenuOpt);
 
-    // detailLines() is cheap (reads the last rebuilt metas_), but cache like
-    // the other panes (A-1 idiom): identity is the row index.
-    int snapDetailForIndex = -1;
-    std::vector<std::string> snapDetailLines;
+    std::optional<std::string> snapDetailForId;
+    app::DetailDocument snapDetailDoc;
     bool snapDetailDirty = true;
 
     // 'd' swaps the detail pane for the selected snapshot's diff against live
@@ -452,21 +469,29 @@ int runTuiApp(bool selfTest, const Theme& theme) {
             els.push_back(
                 text("Differences: " + core::snapshotShortId(snapDiffForId) + " -> current state") |
                 bold);
-            els.push_back(separator());
-            for (const auto& line : snapshotsVm.diffLines())
-                els.push_back(render::elidedText(line, theme));
+            els.push_back(render::hsep(theme));
+            els.push_back(views::renderWrappedLines(
+                snapshotsVm.diffLines(),
+                {.scrollOffset = snapshotsDetailScroll, .interiorWidth = detailInteriorWidth(3)},
+                theme));
             return vbox(std::move(els)) | flex;
         }
-        const int idx = snapshotsVm.selectedRef();
-        if (snapDetailDirty || idx != snapDetailForIndex) {
-            snapDetailLines = snapshotsVm.detailLines();
-            snapDetailForIndex = idx;
+        const auto sid = snapshotsVm.selectedSnapshotId();
+        if (snapDetailDirty || sid != snapDetailForId) {
+            if (sid != snapDetailForId) snapshotsDetailScroll = 0;
+            snapDetailDoc = snapshotsVm.detailDocument();
+            snapDetailForId = sid;
             snapDetailDirty = false;
         }
-        return views::renderDetailPane(snapDetailLines, theme);
+        return views::renderDetailDocument(snapDetailDoc,
+                                           {.scrollOffset = snapshotsDetailScroll,
+                                            .focused = detailFocused && activeTab == 3,
+                                            .interiorWidth = detailInteriorWidth(3),
+                                            .viewportHeight = detailViewportHeight(3)},
+                                           theme);
     });
-    auto snapshotsLayout =
-        Container::Horizontal({snapshotFilterInput, snapshotsMenu, snapshotsDetail});
+    auto snapshotsPane = Container::Vertical({snapshotFilterInput, snapshotsMenu});
+    auto snapshotsLayout = Container::Horizontal({snapshotsPane, snapshotsDetail});
 
     // Status/prompt row for the updates tab (DESIGN.md §3.2: one row, stable
     // edge). A modal still owns the row outright, but the install-progress text
@@ -483,7 +508,6 @@ int runTuiApp(bool selfTest, const Theme& theme) {
                               {statusVm.text(), statusVm.severity()}});
     };
 
-    int activeTab = 0;  // 0 = devices, 1 = modules, 2 = updates, 3 = snapshots
     auto tabs = Container::Tab({layout, modulesLayout, updatesLayout, snapshotsLayout}, &activeTab);
 
     // B3: the cursor may only rest on a data row. Which rows those are comes
@@ -524,7 +548,6 @@ int runTuiApp(bool selfTest, const Theme& theme) {
     // and status line. Extracted with no behaviour change (DESIGN.md §9
     // navigation, §3.2 status edge).
     auto ui = Renderer(tabs, [&] {
-        revealRunning = false;  // re-set by the menu transform while a reveal is still moving
         if (activeTab == 1) {
             snapSelection(modulesVm.selectedRef(), lastModuleRow, modulesVm.rowsRef().size(),
                           moduleSelectable);
@@ -537,18 +560,6 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         } else {
             snapSelection(listVm.selectedRef(), lastDeviceRow, listVm.rowsRef().size(),
                           deviceSelectable);
-        }
-        // Restart the reveal whenever the cursor lands somewhere else — read
-        // AFTER the snap, so a cursor nudged off a header does not register as a
-        // second move. The new row's name must be readable from its start rather
-        // than resumed mid-slide.
-        const int selectedRow = activeTab == 1   ? modulesVm.selectedRef()
-                                : activeTab == 2 ? updatesVm.selectedRef()
-                                : activeTab == 3 ? snapshotsVm.selectedRef()
-                                                 : listVm.selectedRef();
-        if (revealKey != std::pair{activeTab, selectedRow}) {
-            revealKey = {activeTab, selectedRow};
-            revealTick = 0;
         }
         // Minimum-size guard (DESIGN.md §3.2): below 80x24 the list/detail split
         // would overflow the screen, so show a concise message instead. 'q'
@@ -606,9 +617,9 @@ int runTuiApp(bool selfTest, const Theme& theme) {
                                    .statusText = status.text,
                                    .leftPaneWidth = widePaneWidth(),
                                    .statusRole = status.role,
-                                   .bannerRole = daemonBannerRole,
-                                   .bannerGlyph = daemonBannerGlyph,
-                                   .diagnosticLines = daemonDiagnostics,
+                                   .bannerRole = snapshotsBannerRole,
+                                   .bannerGlyph = snapshotsBannerGlyph,
+                                   .diagnosticLines = snapshotsDiagnostics,
                                    .showDiagnostics = showDiagnostics,
                                    .terminalWidth = term.dimx};
             if (preview) {
@@ -633,7 +644,7 @@ int runTuiApp(bool selfTest, const Theme& theme) {
              .deviceList = deviceMenu->Render(),
              .detail = detailRenderer->Render(),
              .statusText = status.text,
-             .leftPaneWidth = kLeftPaneWidth,
+             .leftPaneWidth = devicesPaneWidth(),
              .statusRole = status.role,
              .banner = daemonSentence,
              .bannerRole = daemonBannerRole,
@@ -652,6 +663,7 @@ int runTuiApp(bool selfTest, const Theme& theme) {
     // guard below routes keys to a filter Input only while it owns focus).
     auto switchToTab = [&](int tab) {
         activeTab = tab;
+        detailFocused = false;
         // Every tab the daemon feeds shows the same note, so it is recomputed on
         // every entry rather than per-tab — a user who never opens Snapshots
         // still learns the daemon is down.
@@ -687,10 +699,6 @@ int runTuiApp(bool selfTest, const Theme& theme) {
     };
 
     auto root = CatchEvent(ui, [&](const Event& event) {
-        if (event == kRevealTick) {
-            ++revealTick;
-            return true;  // handled → FTXUI re-renders → the reveal advances one glyph
-        }
         if (event == Event::Custom) {
             detailDirty = true;
             modDetailDirty = true;   // A-1: drained posts may rebuild the modules model
@@ -752,48 +760,96 @@ int runTuiApp(bool selfTest, const Theme& theme) {
             }
             return true;  // swallow everything else while open (DESIGN.md §8)
         }
-        // While a filter Input owns focus, printable keys belong to the
-        // filter, never to single-key commands (typing 'U' must not unbind a
-        // driver mid-search). Enter hands focus back to the list keeping the
-        // filter text; Escape also clears it (DESIGN.md §5.1 "a direct way to
-        // clear the filter").
         const Component filterInput = activeTab == 0   ? searchInput
                                       : activeTab == 1 ? moduleFilterInput
                                       : activeTab == 3 ? snapshotFilterInput
                                                        : nullptr;
-        if (filterInput && filterInput->Focused()) {
-            const Component menu = activeTab == 0   ? deviceMenu
-                                   : activeTab == 1 ? modulesMenu
-                                                    : snapshotsMenu;
-            // The routing decision is a pure function (K4), so the whole
-            // command-key union is proved to reach the Input, not a command,
-            // off-screen in test_filter_routing.cpp; here we only perform the
-            // side effect it names.
-            switch (nav::routeFilterKey(true, event)) {
-                case nav::FilterKeyAction::HandBackToList:
-                    menu->TakeFocus();
-                    return true;
-                case nav::FilterKeyAction::ClearAndHandBack:
-                    if (activeTab == 0) {
-                        filter.clear();
-                        listVm.setFilter(filter);
-                    } else if (activeTab == 1) {
-                        moduleFilter.clear();
-                        modulesVm.setFilter(moduleFilter);
-                    } else {
-                        snapshotFilter.clear();
-                        snapshotsVm.setFilter(snapshotFilter);
-                    }
-                    menu->TakeFocus();
-                    return true;
-                case nav::FilterKeyAction::PassToInput:
-                    return false;  // characters, backspace, arrows, mouse → the Input
-                case nav::FilterKeyAction::NotFiltering:
-                    break;  // unreachable: guarded by filterInput->Focused() above
+        const Component activeMenu = activeTab == 0   ? deviceMenu
+                                     : activeTab == 1 ? modulesMenu
+                                     : activeTab == 2 ? updatesMenu
+                                                      : snapshotsMenu;
+        const nav::PaneFocus currentFocus =
+            (filterInput && filterInput->Focused())
+                ? nav::PaneFocus::Filter
+                : (detailFocused ? nav::PaneFocus::Detail : nav::PaneFocus::List);
+
+        auto scrollActiveDetail = [&](int delta, bool toStart, bool toEnd) {
+            int& scroll = activeTab == 0   ? deviceDetailScroll
+                          : activeTab == 1 ? moduleDetailScroll
+                          : activeTab == 2 ? updatesDetailScroll
+                                           : snapshotsDetailScroll;
+            const app::DetailDocument& doc = activeTab == 0   ? detailDoc
+                                             : activeTab == 1 ? modDetailDoc
+                                             : activeTab == 2 ? updDetailDoc
+                                                              : snapDetailDoc;
+            const int total = static_cast<int>(
+                views::layoutDetailDocument(doc, detailInteriorWidth(activeTab)).size());
+            const int viewH = std::max(1, detailViewportHeight(activeTab) - 1);
+            if (toStart) {
+                scroll = 0;
+            } else if (toEnd) {
+                scroll = views::clampDetailScroll(total, total, viewH);
+            } else {
+                scroll = views::clampDetailScroll(scroll + delta, total, viewH);
             }
+        };
+
+        switch (nav::routeFocusKey(/*modalOpen=*/false, currentFocus, event)) {
+            case nav::FocusKeyAction::ModalHandled:
+                return true;
+            case nav::FocusKeyAction::FilterToList:
+                detailFocused = false;
+                activeMenu->TakeFocus();
+                return true;
+            case nav::FocusKeyAction::ClearFilterToList:
+                if (activeTab == 0) {
+                    filter.clear();
+                    listVm.setFilter(filter);
+                } else if (activeTab == 1) {
+                    moduleFilter.clear();
+                    modulesVm.setFilter(moduleFilter);
+                } else {
+                    snapshotFilter.clear();
+                    snapshotsVm.setFilter(snapshotFilter);
+                }
+                detailFocused = false;
+                activeMenu->TakeFocus();
+                return true;
+            case nav::FocusKeyAction::PassToFilter:
+                return false;  // characters, backspace, arrows, mouse → the Input
+            case nav::FocusKeyAction::FocusDetail:
+                detailFocused = true;
+                return true;
+            case nav::FocusKeyAction::FocusList:
+                detailFocused = false;
+                activeMenu->TakeFocus();
+                return true;
+            case nav::FocusKeyAction::DetailScrollUp:
+                scrollActiveDetail(-1, false, false);
+                return true;
+            case nav::FocusKeyAction::DetailScrollDown:
+                scrollActiveDetail(1, false, false);
+                return true;
+            case nav::FocusKeyAction::DetailPageUp:
+                scrollActiveDetail(-std::max(1, detailViewportHeight(activeTab) - 2), false, false);
+                return true;
+            case nav::FocusKeyAction::DetailPageDown:
+                scrollActiveDetail(std::max(1, detailViewportHeight(activeTab) - 2), false, false);
+                return true;
+            case nav::FocusKeyAction::DetailScrollHome:
+                scrollActiveDetail(0, true, false);
+                return true;
+            case nav::FocusKeyAction::DetailScrollEnd:
+                scrollActiveDetail(0, false, true);
+                return true;
+            case nav::FocusKeyAction::SwallowInDetail:
+                return true;
+            case nav::FocusKeyAction::DispatchCommand:
+                break;
         }
         if (event == Event::Character('/') &&
             (activeTab == 0 || activeTab == 1 || activeTab == 3)) {  // updates has no filter
+            detailFocused = false;
             (activeTab == 0   ? searchInput
              : activeTab == 1 ? moduleFilterInput
                               : snapshotFilterInput)
@@ -805,7 +861,8 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         // a backend is actually degraded — otherwise the key is inert and the
         // legend never advertises it, so it can never open an empty region.
         if (event == Event::Character('i') &&
-            !(updatesDiagnostics.empty() && daemonDiagnostics.empty())) {
+            !(updatesDiagnostics.empty() && daemonDiagnostics.empty() &&
+              snapshotsDiagnostics.empty())) {
             showDiagnostics = !showDiagnostics;
             return true;
         }
@@ -996,7 +1053,8 @@ int runTuiApp(bool selfTest, const Theme& theme) {
             return false;  // menu / mouse
         }
         // ----- devices keys (activeTab == 0) -----
-        if (nav::shouldToggleDeviceView(activeTab, deviceMenu->Focused(), event)) {
+        if (nav::shouldToggleDeviceView(activeTab, deviceMenu->Focused() && !detailFocused,
+                                        event)) {
             listVm.toggleView();
             detailDirty = true;
             return true;
@@ -1081,25 +1139,6 @@ int runTuiApp(bool selfTest, const Theme& theme) {
     // immediately; '/' reaches the filter.
     deviceMenu->TakeFocus();
 
-    // Reveal ticker: wakes every 150 ms but posts (→ re-render) only while the
-    // last render flagged a selected row whose reveal has NOT yet come to rest.
-    // Once it rests — or the selection moves to a row that fits — the flag stays
-    // false and the screen goes completely static (DESIGN.md §4.5; design
-    // Decision 9). Joined on both exit paths below, before the screen and VM
-    // locals unwind.
-    std::atomic<bool> revealTickerRun{true};
-    constexpr auto kRevealTickPeriod = std::chrono::milliseconds(150);  // DESIGN.md §4.5
-    std::thread revealTicker([&] {
-        while (revealTickerRun.load()) {
-            std::this_thread::sleep_for(kRevealTickPeriod);
-            if (revealTickerRun.load() && revealRunning.load()) screen.PostEvent(kRevealTick);
-        }
-    });
-    auto stopRevealTicker = [&] {
-        revealTickerRun = false;
-        if (revealTicker.joinable()) revealTicker.join();
-    };
-
     // Initial populate synchronously so the first frame is not empty and so the
     // status line stays silent for the initial enumeration (statusVm is armed
     // only afterward). Events published by refresh() are drained onto this (UI)
@@ -1155,7 +1194,6 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         // normal-path sequence (stop event sources -> drain pending refreshes ->
         // return) instead of reordering it the way a plain scope guard destroyed at
         // function-return time would. stop()/shutdown() are each idempotent regardless.
-        stopRevealTicker();  // ticker posts into `screen` — join before unwind
         hotplug.stop();
         delayed.shutdown();
         // Mirror the normal-path drain below: an enumeration still running on the
@@ -1166,12 +1204,9 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         throw;
     }
 
-    // Stop event sources before the VMs/dispatcher unwind: join the reveal
-    // ticker (posts into `screen`), then the monitor reader thread (no new
-    // events into the debounce map), then the timer thread (no flush/clear
-    // callback can still publish into a VM being torn down). Order:
-    // ticker -> monitor -> timer -> drain in-flight refreshes.
-    stopRevealTicker();
+    // Stop event sources before the VMs/dispatcher unwind: monitor reader thread
+    // (no new events into the debounce map), then the timer thread (no flush/clear
+    // callback can still publish into a VM being torn down).
     hotplug.stop();
     delayed.shutdown();
 

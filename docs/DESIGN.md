@@ -77,34 +77,45 @@ enough. Borders, icons, color, weight, and motion each need a functional reason.
 
 ## 3. Experience Architecture
 
-The primary navigation contains two peer views:
+The primary navigation contains four peer views:
 
-1. **Devices** - grouped device list, filter, selection, device details, and
-   device/driver actions.
-2. **Modules** - security posture, loaded-module list, filter, selection, module
-   details, and load/unload actions.
+1. **Devices** - grouped device list (Bus or Driver view), filter, selection,
+   structured device details, and device/driver actions.
+2. **Modules** - security posture, loaded-module list, filter, selection,
+   structured module details, and load/unload actions.
+3. **Updates** - firmware/DKMS update inventory, availability and request
+   banners, selection, structured release details, and local-cab install.
+4. **Snapshots** - configuration snapshot list and history chain, filter,
+   selection, structured snapshot details, diff, restore preview, and recovery
+   guidance.
 
 Each view follows the same reading order:
 
 1. View identity and available commands.
-2. Security or scope context when relevant.
+2. Security or availability context full-width when relevant.
 3. Filter and collection.
 4. Selected-object details.
 5. Current task or system status.
 
-Do not introduce a dashboard ahead of these views. Device and module management
-are the primary experience, not destinations hidden behind a home screen.
+Do not introduce a dashboard ahead of these views. Device, module, update, and
+snapshot management are the primary experience, not destinations hidden behind a
+home screen.
 
 ### 3.1 Desktop composition
 
-- Use a tab bar for **Devices** and **Modules**.
-- Use a horizontal splitter: collection on the left, details on the right.
-- Keep the left pane narrower than the details pane but user-resizable.
-- Keep global and contextual actions in one stable toolbar region.
+- Use a tab bar for **Devices**, **Modules**, **Updates**, and **Snapshots**.
+- Place each tab's non-dismissible availability banner full-width above its
+  splitter when relevant, keeping its `Details` diagnostic disclosure reachable
+  in tab order ahead of the filter and list.
+- Use a non-collapsible horizontal splitter per tab: collection on the left,
+  structured details on the right, preserving manual user resizing.
+- Size initial splitter proportions to fit each tab's content (near 35/65 on
+  **Devices**; wider font-metric-derived collection panes on tabular views).
+- Keep global and contextual actions in one stable toolbar region; keep
+  read-only copy actions contextual (`Copy device identity`, `Copy value` /
+  `Ctrl+C`) rather than on the toolbar.
 - Keep transient task feedback in the status bar; use a dialog only when the
   user must decide or a critical failure requires acknowledgement.
-- Preserve splitter position and the last active tab when application settings
-  support is introduced.
 
 Target a comfortable layout at `1024x640`. The GUI should remain usable at
 `800x520`: labels may wrap and secondary metadata may elide, but primary
@@ -112,14 +123,18 @@ actions, selection, and status must remain reachable.
 
 ### 3.2 Terminal composition
 
-- At 110 columns or wider, use the established side-by-side list and detail
-  panes.
-- From 80 through 109 columns, prefer a compact or list/detail switching layout
-  over squeezing unreadable columns.
+- At `80x24` and above, keep both the collection pane and the detail pane
+  visible side by side (no single-pane switching mode). Derive left-pane width
+  from the live terminal width so narrower terminals yield width to the detail
+  pane rather than starving it.
 - Below 80 columns or 24 rows, show a concise minimum-size message while keeping
   quit and resize behavior available.
-- Keep the status/prompt line at a stable screen edge and one row high.
-- Truncate list cells predictably; preserve complete values in the detail view.
+- Keep the legend and status/prompt line at stable screen edges, each one row
+  high.
+- Keep collection rows horizontally stationary with right-elision on exact
+  terminal display-cell boundaries; recover complete names, parent context, and
+  detail values via cell-width-aware wrapping and vertical scrolling in the
+  detail pane (`Tab` to cycle focus, `Esc` to return to the list).
 
 Do not assume a fixed 72-column module pane without a narrower fallback. A
 terminal resize must not crash, overlap controls, or place content outside the
@@ -168,12 +183,18 @@ For the TUI:
 
 - Default to the terminal's foreground and background.
 - Map accent to cyan/teal, nominal to green plus the dim attribute, success to
-  green, warning to yellow, danger to red, and information to blue when those
-  colors are available.
+  green, warning to yellow, danger to red, and information to blue when
+  `ColorCapability::Ansi16` is active.
+- Decouple color capability (`Ansi16` / `None`) from glyph capability
+  (`Unicode` / `Ascii`): `NO_COLOR` and `--no-color` disable color only without
+  changing the glyph tier (preserving byte-identical text within a glyph tier);
+  `TERM=linux` resolves `Ansi16 + Ascii`; `TERM=dumb` and `--ascii` resolve
+  `None + Ascii`; standard `Unicode` chrome defaults only on interactive UTF-8
+  terminals matching a conservative graphical-terminal allowlist (with
+  `--unicode` opt-in where compatible).
 - Pair every color with text, weight, reverse video, a focus marker, or another
   non-color signal.
 - Do not emit hand-written ANSI sequences or require a true-color terminal.
-- Respect monochrome and `NO_COLOR` operation when support is added.
 
 ### 4.2 Typography
 
@@ -506,11 +527,14 @@ synchronous populate, so the first frame is never empty.
 - Keep rendering pure and cheap. No sysfs, libkmod, D-Bus, or filesystem work
   occurs during `Render()`.
 - Cache derived detail content and invalidate it on selection/model changes.
-- Compute widths from the current terminal size. Fixed widths require a tested
-  compact fallback.
+- Compute widths from the current terminal size using display-cell width (never
+  raw byte lengths or glyph counts). Fixed widths require a tested compact
+  fallback.
 - Restore the terminal cleanly after normal exit and exceptions.
-- Avoid emoji and ambiguous-width Unicode. Standard box drawing may be used only
-  with a plain-character fallback when compatibility support is introduced.
+- Avoid Nerd Font/PUA icons, emoji, and ambiguous-width Unicode. Centralize UI
+  chrome punctuation, borders, and status glyphs into standard Unicode and pure
+  ASCII sets; ASCII mode degrades UI chrome only and never transliterates actual
+  device names, identifiers, paths, or domain values.
 
 ## 9. Cross-Surface Parity
 

@@ -116,10 +116,11 @@ TEST(DevicesViewRender, FocusedRowIsReverseVideo) {
 }
 
 TEST(DevicesViewRender, ShowsViewTitleAndDiscoverableViewShortcutAtEverySizeAndMode) {
-    const std::array<Theme, 3> themes{
-        Theme(ColorMode::Full, false),
-        Theme(ColorMode::Mono, false),
-        Theme(ColorMode::Plain, false),
+    const std::array<Theme, 4> themes{
+        Theme(ColorCapability::Ansi16, GlyphCapability::Unicode),
+        Theme(ColorCapability::None, GlyphCapability::Unicode),
+        Theme(ColorCapability::Ansi16, GlyphCapability::Ascii),
+        Theme(ColorCapability::None, GlyphCapability::Ascii),
     };
     for (const Theme& theme : themes) {
         for (const std::string& label : {std::string("Bus"), std::string("Driver")}) {
@@ -135,8 +136,9 @@ TEST(DevicesViewRender, ShowsViewTitleAndDiscoverableViewShortcutAtEverySizeAndM
                         v.diagnosticLines = {"Device service: helper devmgrd is not available"};
                     }
                     const ftxui::Screen screen = renderTo(views::renderDevicesView(v, theme), s);
-                    EXPECT_TRUE(screenContains(screen, "Devices · " + label + " view"))
-                        << label << " @" << s.w;
+                    const std::string expectedTitle =
+                        "Devices " + std::string(theme.midDot()) + " " + label + " view";
+                    EXPECT_TRUE(screenContains(screen, expectedTitle)) << label << " @" << s.w;
                     EXPECT_TRUE(screenContains(screen, "v=view")) << label << " @" << s.w;
                     EXPECT_TRUE(screenContains(screen, "q=quit)")) << label << " @" << s.w;
                     if (diagnosable) {
@@ -154,7 +156,7 @@ TEST(DevicesViewRender, ShowsViewTitleAndDiscoverableViewShortcutAtEverySizeAndM
 }
 
 TEST(DevicesViewRender, LongNoMatchMessageStaysBoundedAtMinimumWidth) {
-    const Theme mono(ColorMode::Mono, false);
+    const Theme mono(ColorCapability::None, GlyphCapability::Unicode);
     auto v = sampleView();
     v.viewLabel = "Driver";
     v.terminalWidth = 80;
@@ -169,6 +171,21 @@ TEST(DevicesViewRender, LongNoMatchMessageStaysBoundedAtMinimumWidth) {
     for (int y = 0; y < screen.dimy(); ++y) {
         EXPECT_LE(ftxui::string_width(rowText(screen, y)), 80);
     }
+}
+
+TEST(DevicesViewRender, BadgedAndUnbadgedDeviceRowsAlignToExactColumn) {
+    const Theme theme(ColorMode::Mono, false);
+    const auto screen = renderTo(
+        ftxui::vbox({
+            views::renderDeviceRow("AMD USB controller", true, true, render::Glyph::Enabled,
+                                   Role::Nominal, theme),
+            views::renderDeviceRow("NVMe SSD", false, true, render::Glyph::Enabled, Role::Nominal,
+                                   theme, render::Badge{render::Glyph::Essential, Role::Warning}),
+        }),
+        {60, 2});
+    const std::string r0 = rowText(screen, 0);
+    const std::string r1 = rowText(screen, 1);
+    EXPECT_EQ(r0.find("AMD USB controller"), r1.find("NVMe SSD")) << r0 << "\n" << r1;
 }
 
 }  // namespace

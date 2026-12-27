@@ -316,92 +316,37 @@ TEST(EmptyListRender, GroupHeaderNeverTakesTheCursor) {
 }
 
 // -------------------------------------------------------------------------
-// 10.2 / R3 — bounded reveal. Pure offset maths, so every point of the reveal
-// is renderable off-screen; the tick counter that drives it lives in the shell.
+// Stationary rows (revealTicker retired in favor of detail-pane recovery).
+// Selected and unselected rows stay horizontally aligned and elide cleanly on
+// the right without shifting short or overflowing names.
 // -------------------------------------------------------------------------
 
-constexpr int kLeadInTicks = 4;  // render_util's lead-in, mirrored for clarity
-
-TEST(BoundedReveal, ShortNameNeverReveals) {
-    EXPECT_EQ(render::revealMaxOffset("eth0", 20), 0);
-    EXPECT_EQ(render::revealWindow("eth0", 20, 0), "eth0");
-    EXPECT_EQ(render::revealWindow("eth0", 20, 99), "eth0");  // offset is irrelevant
-    EXPECT_EQ(render::revealOffset(1000, 0), 0);              // nothing to advance to
-}
-
-TEST(BoundedReveal, RevealsTheElidedTailAndComesToRest) {
-    const std::string name = "Realtek Semiconductor RTL8111 Gigabit Ethernet";
-    constexpr int kWidth = 20;
-    const int maxOffset = render::revealMaxOffset(name, kWidth);
-    ASSERT_GT(maxOffset, 0);
-
-    // At rest at the start: the head of the name.
-    EXPECT_EQ(render::revealWindow(name, kWidth, 0), name.substr(0, kWidth));
-    // At rest at the end: the tail is visible.
-    EXPECT_EQ(render::revealWindow(name, kWidth, maxOffset), name.substr(name.size() - kWidth));
-
-    // The offset holds through the lead-in, advances one glyph per tick, and
-    // then STOPS — it never wraps back to the beginning the way pass 1 did.
-    EXPECT_EQ(render::revealOffset(0, maxOffset), 0);
-    EXPECT_EQ(render::revealOffset(kLeadInTicks, maxOffset), 0);
-    EXPECT_EQ(render::revealOffset(kLeadInTicks + 1, maxOffset), 1);
-    EXPECT_EQ(render::revealOffset(kLeadInTicks + maxOffset, maxOffset), maxOffset);
-    EXPECT_EQ(render::revealOffset(kLeadInTicks + maxOffset + 500, maxOffset), maxOffset);
-}
-
-TEST(BoundedReveal, OffsetIsMonotonicSoTheTickerCanStop) {
-    constexpr int kMax = 12;
-    int previous = -1;
-    for (int tick = 0; tick < 100; ++tick) {
-        const int offset = render::revealOffset(tick, kMax);
-        EXPECT_GE(offset, previous);
-        EXPECT_LE(offset, kMax);
-        previous = offset;
-    }
-    EXPECT_EQ(previous, kMax);  // reached rest and stayed there
-}
-
-// Multi-byte names must not split mid-codepoint at any offset.
-TEST(BoundedReveal, NeverSplitsAMultiByteGlyph) {
-    const std::string name = "Logitech StreamCam™ — 1080p Webcam";
-    constexpr int kWidth = 12;
-    const int maxOffset = render::revealMaxOffset(name, kWidth);
-    for (int offset = 0; offset <= maxOffset; ++offset) {
-        const std::string window = render::revealWindow(name, kWidth, offset);
-        EXPECT_EQ(ftxui::string_width(window), kWidth) << "offset " << offset;
-        // A byte sequence that split a codepoint would begin with a UTF-8
-        // continuation byte.
-        ASSERT_FALSE(window.empty());
-        EXPECT_NE(static_cast<unsigned char>(window.front()) & 0xC0U, 0x80U) << "offset " << offset;
-    }
-}
-
-// The structural bound design.md asks for: at every offset, including the two
-// resting ones, the rendered row stays inside its region and writes nothing out
-// of bounds.
-TEST(BoundedReveal, RowStaysWithinItsRegionAtEveryOffset) {
-    const Theme theme(ColorMode::Full, false);
-    const std::string name = "Advanced Micro Devices Family 19h Root Complex Bridge";
+TEST(StationaryRows, ShortAndOverflowingRowsStayHorizontallyStationaryWhenSelected) {
+    const Theme theme(ColorCapability::Ansi16, GlyphCapability::Unicode);
+    const std::string shortName = "acpi_tad";
+    const std::string longName = "Advanced Micro Devices Family 19h Root Complex Bridge";
     for (Size s : kSizes) {
-        const int rowWidth = s.w - 6;
-        const int maxOffset = render::revealMaxOffset(name, rowWidth);
-        for (const int offset : {0, maxOffset / 2, maxOffset}) {
-            ftxui::Screen screen =
-                renderTo(render::menuRow(render::revealWindow(name, rowWidth, offset), true, true,
-                                         std::nullopt, std::nullopt, theme),
-                         s);
-            EXPECT_LE(ftxui::string_width(rowText(screen, 0)), s.w)
-                << "@" << s.w << " offset " << offset;
-            for (int y = 1; y < screen.dimy(); ++y) {
-                EXPECT_TRUE(rowText(screen, y).empty()) << "@" << s.w << " row " << y;
-            }
-        }
+        const auto unselectedShort = rowText(
+            renderTo(render::menuRow(shortName, false, true, std::nullopt, std::nullopt, theme), s),
+            0);
+        const auto selectedShort = rowText(
+            renderTo(render::menuRow(shortName, true, true, std::nullopt, std::nullopt, theme), s),
+            0);
+        EXPECT_EQ(unselectedShort.find(shortName), 2U) << "@" << s.w;
+        EXPECT_EQ(selectedShort.find(shortName), 2U) << "@" << s.w;
+
+        const auto selectedLong = rowText(
+            renderTo(render::menuRow(longName, true, true, std::nullopt, std::nullopt, theme),
+                     {24, 1}),
+            0);
+        EXPECT_EQ(selectedLong.find("Advanced"), 2U) << selectedLong;
+        EXPECT_NE(selectedLong.find("…"), std::string::npos) << selectedLong;
+        EXPECT_EQ(selectedLong.find("Bridge"), std::string::npos) << selectedLong;
     }
 }
 
-// Non-selected rows do not reveal; they elide right, visibly.
-TEST(BoundedReveal, NonSelectedRowsElideRight) {
-    const Theme theme(ColorMode::Full, false);
+TEST(StationaryRows, NonSelectedRowsElideRight) {
+    const Theme theme(ColorCapability::Ansi16, GlyphCapability::Unicode);
     const std::string name = "Advanced Micro Devices Family 19h Root Complex Bridge";
     ftxui::Screen screen = renderTo(render::menuRow(name, /*selected=*/false, /*listFocused=*/true,
                                                     std::nullopt, std::nullopt, theme),

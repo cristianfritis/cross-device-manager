@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "devmgr/app/application_facade.hpp"
+#include "devmgr/app/detail_document.hpp"
 #include "devmgr/app/status_line_vm.hpp"  // StatusSeverity
 #include "devmgr/app/ui_dispatcher.hpp"
 #include "devmgr/core/criticality.hpp"
@@ -49,6 +50,8 @@ class ModulesVM {
     // serialization (see the dtor note in the .cpp).
     ~ModulesVM();
 
+    // The TUI reveals overflowing names inside this cell, never across Signed.
+    static constexpr int kNameCols = 28;
     std::vector<std::string>& rowsRef() { return rows_; }
     int& selectedRef() { return selected_; }
     void setFilter(std::string filter);
@@ -62,6 +65,7 @@ class ModulesVM {
     // list, so the marker cannot contradict the row's own numbers. nullopt for
     // the placeholder and out-of-range rows.
     std::optional<core::Criticality> criticalityForRow(int row) const;
+    DetailDocument detailDocument() const;
     std::vector<std::string> detailLines() const;  // selected module deep info
     // One muted, non-selectable header row naming the columns (R5). Built from
     // the row formatter's own widths so header and rows cannot drift apart; it

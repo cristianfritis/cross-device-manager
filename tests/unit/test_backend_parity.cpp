@@ -29,6 +29,17 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "devmgr/app/application_facade.hpp"
+#include "devmgr/app/device_list_vm.hpp"
+#include "devmgr/app/device_service.hpp"
+#include "devmgr/app/modules_vm.hpp"
+#include "devmgr/app/snapshots_vm.hpp"
+#include "devmgr/runtime/event_bus.hpp"
+#include "devmgr/runtime/task_scheduler.hpp"
+#include "fakes/fake_pal.hpp"
+#include "fakes/fake_privileged_channel.hpp"
+#include "fakes/inline_ui_dispatcher.hpp"
+
 #include "devmgr/core/device_json.hpp"
 #include "devmgr/core/device_presentation.hpp"
 #include "devmgr/core/models.hpp"
@@ -162,4 +173,39 @@ TEST(BackendParity, CommandLineNameAndBusMatchTheOtherSurfaces) {
 
     // ...and so does its human-readable list row, which the JSON does not cover.
     EXPECT_NE(core::deviceListToJson({d}).find(name), std::string::npos);
+}
+
+TEST(BackendAvailabilityTest, HealthyDaemonWithUnsupportedSnapshotsKeepsDevicesAndModulesClean) {
+    runtime::EventBus bus;
+    runtime::TaskScheduler scheduler(2);
+    test::FakePal pal;
+    test::FakePrivilegedChannel channel;
+    test::InlineUiDispatcher dispatcher;
+    app::DeviceService svc(bus);
+    app::ApplicationFacade facade(pal, scheduler, bus, svc, &channel, nullptr, &pal, &pal);
+
+    // Healthy devmgrd, while Snapshots is reported unsupported.
+    facade.backendStatus().observe(core::BackendId::Devmgrd, std::nullopt);
+    facade.backendStatus().observe(
+        core::BackendId::Snapshots,
+        core::Error{.code = core::Error::Code::Unsupported, .message = "snapshots unsupported"});
+
+    app::DeviceListVM listVm(facade, bus, dispatcher);
+    app::ModulesVM modulesVm(facade, bus, scheduler, dispatcher);
+    app::SnapshotsVM snapshotsVm(facade, bus, dispatcher);
+
+    // Devices and Modules read Devmgrd only — zero spurious daemon warning.
+    EXPECT_TRUE(listVm.availabilityNotes().empty());
+    EXPECT_TRUE(modulesVm.availabilityNotes().empty());
+    // Guarded mutations stay ungated by the unsupported Snapshots feature.
+    EXPECT_FALSE(facade.backendStatus()
+                     .noteFor(core::BackendId::Devmgrd, /*blocksAttemptedVerb=*/true)
+                     .has_value());
+
+    // Snapshots carries its unsupported sentence at Information severity.
+    const auto snapNotes = snapshotsVm.availabilityNotes();
+    ASSERT_EQ(snapNotes.size(), 1U);
+    EXPECT_EQ(snapNotes[0].backend, core::BackendId::Snapshots);
+    EXPECT_EQ(snapNotes[0].kind, core::UnavailabilityKind::Unsupported);
+    EXPECT_EQ(snapNotes[0].role, app::StatusSeverity::Info);
 }

@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 
 #include "tests/fixtures/backend_sentences.hpp"
+#include "tui/src/render_util.hpp"
 #include "tui/src/theme.hpp"
 #include "tui/src/views/pane_layout.hpp"  // wideLeftPaneWidth
 
@@ -60,7 +61,7 @@ views::UpdatesView sampleView(const std::string& requestBanner) {
 }
 
 TEST(UpdatesViewRender, ComposesFrameAtEverySize) {
-    const Theme theme(ColorMode::Full, false);
+    const Theme theme(ColorCapability::Ansi16, GlyphCapability::Unicode);
     for (Size s : kSizes) {
         ftxui::Screen screen = renderTo(views::renderUpdatesView(sampleView(""), theme), s);
         EXPECT_TRUE(screenContains(screen, "Updates"));                  // tab bar + legend
@@ -319,6 +320,38 @@ TEST(UpdatesViewRender, RefusableKeysStayListed) {
     ftxui::Screen screen = renderTo(views::renderUpdatesView(std::move(v), theme), {80, 24});
     EXPECT_TRUE(screenContains(screen, "u=install"));
     EXPECT_TRUE(screenContains(screen, "r=refresh"));
+}
+
+TEST(UpdatesViewRender, HeaderAndRowsAlignToExactTerminalColumns) {
+    const Theme theme(ColorMode::Mono, false);
+    for (Size s : kSizes) {
+        auto v = viewWithHeader();
+        v.leftPaneWidth = views::wideLeftPaneWidth(s.w);
+        v.terminalWidth = s.w;
+        v.list = ftxui::vbox({
+            render::menuRow("fwupd  Webcam                         1.2.2        -> 1.2.4        ",
+                            true, true, std::nullopt, std::nullopt, theme),
+            render::menuRow("dkms   nvidia                         550.120      -> -            ",
+                            false, true, std::nullopt, std::nullopt, theme),
+        });
+        const auto screen = renderTo(views::renderUpdatesView(std::move(v), theme), s);
+        const int header = listRowOf(screen, "Src", s.w);
+        ASSERT_GE(header, 0) << "@" << s.w;
+        const int row0 = listRowOf(screen, "fwupd  Webcam", s.w);
+        const int row1 = listRowOf(screen, "dkms   nvidia", s.w);
+        ASSERT_GE(row0, 0);
+        ASSERT_GE(row1, 0);
+        const auto colOf = [&](int y, const std::string& token) {
+            const auto line = rowText(screen, y);
+            const auto pos = line.find(token);
+            EXPECT_NE(pos, std::string::npos) << line;
+            return ftxui::string_width(line.substr(0, pos));
+        };
+        EXPECT_EQ(colOf(header, "Src"), colOf(row0, "fwupd")) << "@" << s.w;
+        EXPECT_EQ(colOf(header, "Src"), colOf(row1, "dkms")) << "@" << s.w;
+        EXPECT_EQ(colOf(header, "Device"), colOf(row0, "Webcam")) << "@" << s.w;
+        EXPECT_EQ(colOf(header, "Device"), colOf(row1, "nvidia")) << "@" << s.w;
+    }
 }
 
 }  // namespace

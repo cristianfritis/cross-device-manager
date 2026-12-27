@@ -103,6 +103,48 @@ views::ModulesView viewWithHeader() {
     return v;
 }
 
+TEST(ModulesViewRender, HeaderAndRowsReserveTheSameCursorAndCriticalityColumns) {
+    const Theme theme(ColorMode::Mono, false);
+    for (Size sz : kSizes) {
+        auto v = viewWithHeader();
+        v.leftPaneWidth = views::wideLeftPaneWidth(sz.w);
+        v.list = ftxui::vbox({
+            views::renderModuleRow(
+                "dummy                        NO                      0       4K", false, false,
+                std::nullopt, theme),
+            views::renderModuleRow(
+                "amdgpu                       yes                     0       4K", true, true,
+                std::nullopt, theme, render::Badge{render::Glyph::Essential, Role::Warning}),
+            views::renderModuleRow(
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbb… ?                      12       4K", false, false,
+                std::nullopt, theme, render::Badge{render::Glyph::Important, Role::Warning}),
+        });
+        const auto screen = renderTo(views::renderModulesView(v, theme), sz);
+        const int header = listRowOf(screen, "Signed");
+        ASSERT_GE(header, 0);
+        const auto column = [&](int y, const std::string& token) {
+            const auto line = rowText(screen, y);
+            const auto pos = line.find(token);
+            EXPECT_NE(pos, std::string::npos) << line;
+            return ftxui::string_width(line.substr(0, pos));
+        };
+        const int name = column(header, "Name");
+        const int signature = column(header, "Signed");
+        EXPECT_EQ(column(header + 1, "dummy"), name);
+        EXPECT_EQ(column(header + 2, "> # amdgpu") + 4, name);
+        EXPECT_EQ(column(header + 3, "~ bbb") + 2, name);
+        EXPECT_EQ(column(header + 1, "NO"), signature);
+        EXPECT_EQ(column(header + 2, "yes"), signature);
+        EXPECT_EQ(column(header + 3, "?"), signature);
+        if (sz.w >= 100) {  // Ref clips at 80 columns.
+            const int endRef = column(header, "Ref") + 3;
+            EXPECT_EQ(column(header + 1, "0") + 1, endRef);
+            EXPECT_EQ(column(header + 2, "0") + 1, endRef);
+            EXPECT_EQ(column(header + 3, "12") + 2, endRef);
+        }
+    }
+}
+
 TEST(ModulesViewRender, ColumnHeaderIsPresentMutedAndAboveTheRows) {
     const Theme theme(ColorMode::Full, false);
     for (Size s : kSizes) {

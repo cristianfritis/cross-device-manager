@@ -29,6 +29,7 @@ add_library(devmgr_core
     src/delayed_scheduler.cpp
     src/critical_device_guard.cpp
     src/device_key.cpp
+    src/terminal_width.cpp
 )
 target_include_directories(devmgr_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
                                               ${CMAKE_CURRENT_BINARY_DIR}/generated/include)

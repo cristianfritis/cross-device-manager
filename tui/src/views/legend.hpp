@@ -49,7 +49,7 @@ struct LegendEntry {
 //
 // `width <= 0` means "unknown or unbounded" and yields the roomiest form, so a
 // caller that does not know the terminal size behaves exactly as before.
-std::string fitLegend(std::string_view viewName, const std::vector<LegendEntry>& entries,
-                      int width);
+std::string fitLegend(std::string_view viewName, const std::vector<LegendEntry>& entries, int width,
+                      std::string_view ellipsis = "…");
 
 }  // namespace devmgr::tui::views

@@ -175,11 +175,11 @@ std::vector<ftxui::Screen> everyDegradedView(const Theme& theme, Size s, bool op
 }  // namespace
 
 TEST(BackendAvailabilityRender, SentenceAndGlyphRenderOnEveryDaemonFedTab) {
-    const Theme theme(ColorMode::Full, false);
+    const Theme theme(ColorCapability::Ansi16, GlyphCapability::Unicode);
     for (Size s : kSizes) {
         for (const auto& screen : everyDegradedView(theme, s, /*open=*/false)) {
             EXPECT_TRUE(screenContains(screen, tests::kDevmgrdUnreachableSentence)) << "@" << s.w;
-            EXPECT_TRUE(screenContains(screen, "?")) << "glyph missing @" << s.w;
+            EXPECT_TRUE(screenContains(screen, "◌")) << "glyph missing @" << s.w;
             expectRendersInFull(screen, "q=quit)", s);
             expectNoDangerAnywhere(screen, theme);
         }
@@ -269,21 +269,25 @@ TEST(BackendAvailabilityRender, DegradedLegendFitsTheNarrowestTerminal) {
 // #22: calm is not invisible. In MONO the sentence is byte-identical to FULL and
 // the state is still identifiable from glyph + words, with no colour at all.
 TEST(BackendAvailabilityRender, MonoKeepsTheSentenceLegibleAndIdentical) {
-    const Theme full(ColorMode::Full, false);
-    const Theme mono(ColorMode::Mono, false);
-    for (Size s : kSizes) {
-        const auto colour = everyDegradedView(full, s, /*open=*/false);
-        const auto plain = everyDegradedView(mono, s, /*open=*/false);
-        ASSERT_EQ(colour.size(), plain.size());
-        for (std::size_t i = 0; i < plain.size(); ++i) {
-            EXPECT_TRUE(screenContains(plain[i], tests::kDevmgrdUnreachableSentence)) << "@" << s.w;
-            EXPECT_TRUE(screenContains(plain[i], "?")) << "@" << s.w;
-            // Same words in both modes — the sentence is the VM's, not the theme's.
-            for (int y = 0; y < plain[i].dimy(); ++y) {
-                EXPECT_EQ(rowText(plain[i], y), rowText(colour[i], y))
-                    << "row " << y << " @" << s.w;
+    for (const GlyphCapability glyphs : {GlyphCapability::Unicode, GlyphCapability::Ascii}) {
+        const Theme full(ColorCapability::Ansi16, glyphs);
+        const Theme mono(ColorCapability::None, glyphs);
+        const std::string expectedSentence =
+            render::formatChrome(tests::kDevmgrdUnreachableSentence, mono);
+        const std::string expectedGlyph(render::glyph(render::Glyph::Unavailable, mono));
+        for (Size s : kSizes) {
+            const auto colour = everyDegradedView(full, s, /*open=*/false);
+            const auto plain = everyDegradedView(mono, s, /*open=*/false);
+            ASSERT_EQ(colour.size(), plain.size());
+            for (std::size_t i = 0; i < plain.size(); ++i) {
+                EXPECT_TRUE(screenContains(plain[i], expectedSentence)) << "@" << s.w;
+                EXPECT_TRUE(screenContains(plain[i], expectedGlyph)) << "@" << s.w;
+                for (int y = 0; y < plain[i].dimy(); ++y) {
+                    EXPECT_EQ(rowText(plain[i], y), rowText(colour[i], y))
+                        << "row " << y << " @" << s.w;
+                }
+                expectRendersInFull(plain[i], "q=quit)", s);
             }
-            expectRendersInFull(plain[i], "q=quit)", s);
         }
     }
 }
@@ -306,8 +310,8 @@ TEST(BackendAvailabilityRender, HealthyDaemonRendersNoNoteAnywhere) {
 }
 
 TEST(BackendAvailabilityRender, DegradedStateStoreSentenceFitsAtEverySizeWithNoDanger) {
-    const Theme full(ColorMode::Full, false);
-    const Theme mono(ColorMode::Mono, false);
+    const Theme full(ColorCapability::Ansi16, GlyphCapability::Unicode);
+    const Theme mono(ColorCapability::None, GlyphCapability::Unicode);
     const std::string rawDegraded =
         "Device service: state.json could not be loaded (cannot load /var/lib/devmgrd/state.json: "
         "invalid JSON); repair or restore the file and restart devmgrd";
@@ -329,6 +333,26 @@ TEST(BackendAvailabilityRender, DegradedStateStoreSentenceFitsAtEverySizeWithNoD
         EXPECT_TRUE(screenContains(opened, "-- Diagnostics --")) << "@" << s.w;
         EXPECT_TRUE(screenContains(opened, "state.json")) << "@" << s.w;
         expectRendersInFull(opened, "q=quit)", s);
+    }
+}
+
+TEST(BackendAvailabilityRender, HealthyDaemonWithUnsupportedSnapshotsKeepsDevicesAndModulesClean) {
+    const Theme theme(ColorMode::Full, false);
+    for (Size s : kSizes) {
+        const auto devScreen = renderTo(
+            views::renderDevicesView(devicesView(/*degraded=*/false, false, s.w), theme), s);
+        const auto modScreen = renderTo(
+            views::renderModulesView(modulesView(/*degraded=*/false, false, s.w), theme), s);
+        auto snap = snapshotsView(/*degraded=*/false, false, s.w);
+        snap.banner = "Snapshots are not supported on this platform.";
+        snap.bannerRole = Role::Info;
+        snap.bannerGlyph = render::Glyph::Unavailable;
+        const auto snapScreen = renderTo(views::renderSnapshotsView(snap, theme), s);
+
+        EXPECT_FALSE(screenContains(devScreen, "unavailable")) << "@" << s.w;
+        EXPECT_FALSE(screenContains(modScreen, "unavailable")) << "@" << s.w;
+        EXPECT_TRUE(screenContains(snapScreen, "Snapshots are not supported")) << "@" << s.w;
+        expectNoDangerAnywhere(snapScreen, theme);
     }
 }
 

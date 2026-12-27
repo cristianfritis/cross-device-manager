@@ -404,6 +404,26 @@ TEST_F(ModulesVMTest, OrdinaryModuleDetailHasNoRiskLine) {
     }
 }
 
+TEST_F(ModulesVMTest, LongNamesStayInTheirColumnWithoutChangingModuleIdentity) {
+    const std::string ordinary(35, 'a');
+    const std::string important(35, 'b');
+    seed(ordinary, 0);
+    seed(important, 12);
+    ModulesVM v(facade_, bus_, scheduler_, dispatcher_);
+    v.rebuild();
+    ASSERT_EQ(v.rowsRef().size(), 2U);
+    EXPECT_EQ(v.criticalityForRow(0), devmgr::core::Criticality::Ordinary);
+    EXPECT_EQ(v.criticalityForRow(1), devmgr::core::Criticality::Important);
+    EXPECT_EQ(v.selectedModule(), ordinary);
+    EXPECT_EQ(v.detailLines().front(), "Module:  " + ordinary);
+
+    // Name and the pending signature each contain a one-column UTF-8 ellipsis.
+    EXPECT_TRUE(v.rowsRef()[0].starts_with(std::string(27, 'a') + "… …"));
+    v.fillSignatures().wait();  // unseeded drivers resolve to "?"
+    EXPECT_EQ(v.rowsRef()[0], std::string(27, 'a') + "… ?                       0       4K  ");
+    EXPECT_EQ(v.rowsRef()[1], std::string(27, 'b') + "… ?                      12       4K  ");
+}
+
 // R5 (task 10.4): the Modules header is built from formatModuleRow's own
 // widths, so header and rows cannot drift out of alignment.
 TEST_F(ModulesVMTest, ColumnHeaderAlignsWithTheRows) {

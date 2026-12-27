@@ -9,6 +9,7 @@
 
 #include "devmgr/core/snapshot_history.hpp"
 #include "devmgr/core/snapshot_presentation.hpp"
+#include "devmgr/core/terminal_width.hpp"
 
 namespace devmgr::app {
 namespace {
@@ -54,18 +55,33 @@ std::string markerFor(const core::SnapshotMeta& m) {
     return to_string(m.health);
 }
 
-// Fixed-column snapshot row (byte-frozen, shared by TUI/GUI — V3: the emitted
-// format IS the parity contract, single-sourced here).
+constexpr std::size_t kSnapIdCols = 12;
+constexpr std::size_t kSnapDateCols = 16;
+constexpr std::size_t kSnapTriggerCols = 6;
+constexpr std::size_t kSnapReasonCols = 30;
+constexpr std::size_t kSnapDetailLabelWidth = 9;
+
+// Fixed-column snapshot row using terminal display-cell widths so multi-byte
+// UTF-8, CJK wide glyphs, and combining marks never slice mid-codepoint or
+// drift columns while keeping ASCII rows byte-identical.
 std::string formatRow(const core::SnapshotMeta& m) {
-    static constexpr std::size_t kRowBufferSize = 128;
-    std::array<char, kRowBufferSize> row{};
-    // snprintf reproduces the fixed printf-style column alignment shared
-    // byte-for-byte with both UIs (ModulesVM D-6 idiom).
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-    std::snprintf(row.data(), row.size(), "%-12.12s %-16.16s %-6.6s %-30.30s %s",
-                  core::snapshotShortId(m.id).c_str(), localDateTime(m.createdAtUtc).c_str(),
-                  to_string(m.trigger), reasonCell(m).c_str(), markerFor(m).c_str());
-    return {row.data()};
+    return core::padToWidth(core::snapshotShortId(m.id), kSnapIdCols, "") + " " +
+           core::padToWidth(localDateTime(m.createdAtUtc), kSnapDateCols, "") + " " +
+           core::padToWidth(to_string(m.trigger), kSnapTriggerCols, "") + " " +
+           core::padToWidth(reasonCell(m), kSnapReasonCols, "") + " " + markerFor(m);
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+DetailRow makeSnapRow(std::string label, std::string value, bool monospace = false,
+                      DetailRowKind kind = DetailRowKind::KeyValue,
+                      std::optional<std::string> copyOverride = std::nullopt) {
+    std::optional<std::string> copy =
+        copyOverride.has_value() ? std::move(copyOverride) : std::optional<std::string>{value};
+    return DetailRow{.label = std::move(label),
+                     .value = std::move(value),
+                     .kind = kind,
+                     .monospace = monospace,
+                     .copyValue = std::move(copy)};
 }
 
 // Filter haystack (snapshot-ui spec): id, trigger and reason, lowercased.
@@ -395,20 +411,49 @@ std::string SnapshotsVM::banner() const {
     return degraded.empty() ? b : degraded + " | " + b;
 }
 
-std::vector<std::string> SnapshotsVM::detailLines() const {
+DetailDocument SnapshotsVM::detailDocument() const {
     const auto* m = selectedMeta();
-    if (m == nullptr) return {"(no snapshot selected)"};
+    if (m == nullptr) {
+        return DetailDocument{.emptyMessage = "(no snapshot selected)", .sections = {}};
+    }
+    DetailDocument doc;
+    DetailSection sec{.title = "Snapshot", .rows = {}};
+    sec.rows.push_back(makeSnapRow("Id", m->id, /*monospace=*/true));
+    sec.rows.push_back(DetailRow{.label = "Parent",
+                                 .value = m->parent.value_or("(none)"),
+                                 .kind = DetailRowKind::KeyValue,
+                                 .monospace = true,
+                                 .copyValue = m->parent});
+    sec.rows.push_back(makeSnapRow("Created", localDateTime(m->createdAtUtc), /*monospace=*/true));
+    sec.rows.push_back(makeSnapRow("Trigger", std::string(to_string(m->trigger))));
+    sec.rows.push_back(makeSnapRow("Reason", reasonCell(*m)));
+    sec.rows.push_back(makeSnapRow("Payload", std::to_string(m->entryCount) + " entries, " +
+                                                  std::to_string(m->modprobeFileCount) +
+                                                  " modprobe files"));
+    if (m->health != core::SnapshotHealth::Ok) {
+        sec.rows.push_back(makeSnapRow(
+            "Health", std::string(to_string(m->health)) + " — restore disabled for this snapshot",
+            false, DetailRowKind::Warning));
+    }
+    doc.sections.push_back(std::move(sec));
+    return doc;
+}
+
+std::vector<std::string> SnapshotsVM::detailLines() const {
+    const DetailDocument doc = detailDocument();
+    if (doc.emptyMessage.has_value()) return {*doc.emptyMessage};
     std::vector<std::string> out;
-    out.push_back("Id:      " + m->id);
-    out.push_back("Parent:  " + m->parent.value_or("(none)"));
-    out.push_back("Created: " + localDateTime(m->createdAtUtc));
-    out.push_back(std::string("Trigger: ") + to_string(m->trigger));
-    out.push_back("Reason:  " + reasonCell(*m));
-    out.push_back("Payload: " + std::to_string(m->entryCount) + " entries, " +
-                  std::to_string(m->modprobeFileCount) + " modprobe files");
-    if (m->health != core::SnapshotHealth::Ok)
-        out.push_back(std::string("Health:  ") + to_string(m->health) +
-                      " — restore disabled for this snapshot");
+    for (const auto& section : doc.sections) {
+        for (const auto& row : section.rows) {
+            std::string line = row.label + ":";
+            if (line.size() < kSnapDetailLabelWidth)
+                line.resize(kSnapDetailLabelWidth, ' ');
+            else
+                line += ' ';
+            line += row.value;
+            out.push_back(std::move(line));
+        }
+    }
     return out;
 }
 

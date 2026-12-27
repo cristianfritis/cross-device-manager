@@ -37,24 +37,27 @@ ftxui::Element renderUpdatesView(UpdatesView v, const Theme& theme) {
     // no colour at all (§10); the role is additive on top of it.
     std::string bannerLine = " ";
     if (v.bannerGlyph) bannerLine += std::string(render::glyph(*v.bannerGlyph, theme)) + " ";
-    bannerLine += v.banner + " ";
+    bannerLine += render::formatChrome(v.banner, theme) + " ";
     // elidedText, not text: the banner now carries a full sentence, and a string
     // wider than the terminal must elide visibly rather than be clipped mid-word.
     Element banner = render::elidedText(bannerLine, theme);
     if (v.bannerRole) banner = banner | theme.decorate(*v.bannerRole);
     Elements top = {
         renderTabBar(v.activeTab, theme),
-        text(fitLegend("Updates", updatesLegend(dismissible, diagnosable), v.terminalWidth)) | bold,
+        text(fitLegend("Updates", updatesLegend(dismissible, diagnosable), v.terminalWidth,
+                       theme.ellipsis())) |
+            bold,
         std::move(banner),
     };
     if (!v.requestBanner.empty()) top.push_back(text(" " + v.requestBanner + " ") | bold);
     top.push_back(render::hsep(theme));
     Elements listPane;
     if (!v.columnHeader.empty()) {
-        listPane.push_back(text(" " + v.columnHeader) | theme.decorate(Role::Muted));
+        listPane.push_back(
+            render::menuRow(v.columnHeader, false, false, std::nullopt, Role::Muted, theme));
         listPane.push_back(render::hsep(theme));
     }
-    listPane.push_back(std::move(v.list) | vscroll_indicator | yframe | flex);
+    listPane.push_back(render::scrollFrame(std::move(v.list), theme));
     top.push_back(hbox({
                       render::regionFrame(
                           vbox(std::move(listPane)) | size(WIDTH, EQUAL, v.leftPaneWidth), theme),

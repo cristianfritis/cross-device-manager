@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "devmgr/core/events.hpp"
+#include "devmgr/core/terminal_width.hpp"
 
 namespace devmgr::app {
 namespace {
@@ -31,49 +32,31 @@ std::string joinHolders(const std::vector<std::string>& holders) {
         joined += h;
     }
     static constexpr std::size_t kHoldersMaxLen = 24;
-    static constexpr std::size_t kHoldersTruncatedLen = 21;
-    if (joined.size() > kHoldersMaxLen) joined = joined.substr(0, kHoldersTruncatedLen) + "…";
-    return joined;
+    return core::truncateToWidth(joined, kHoldersMaxLen);
 }
 
-// UTF-8 continuation bytes are 10xxxxxx; every other byte begins a codepoint.
-constexpr unsigned char kUtf8ContinuationMask = 0xC0U;
-constexpr unsigned char kUtf8ContinuationBits = 0x80U;
+constexpr std::size_t kSignedCols = 20;
+constexpr std::size_t kModuleDetailLabelWidth = 9;
 
-bool isContinuationByte(unsigned char c) {
-    return (c & kUtf8ContinuationMask) == kUtf8ContinuationBits;
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+DetailRow makeModuleRow(std::string label, std::string value, bool monospace = false,
+                        DetailRowKind kind = DetailRowKind::KeyValue) {
+    std::string copy = value;
+    return DetailRow{.label = std::move(label),
+                     .value = std::move(value),
+                     .kind = kind,
+                     .monospace = monospace,
+                     .copyValue = std::move(copy)};
 }
 
-// Display width in terminal columns. Module names, signer names and the numeric
-// cells are single-byte; the only multi-byte glyph these rows carry is the "…"
-// ellipsis (three bytes, one column). Counting UTF-8 lead bytes is therefore
-// exact here — and printf's byte-based `%-Ns` padding is not, which is why the
-// signature cell is padded by hand below.
-std::size_t displayWidth(std::string_view s) {
-    std::size_t w = 0;
-    for (const unsigned char c : s) {
-        if (!isContinuationByte(c)) ++w;
-    }
-    return w;
-}
-
-// Drops the last whole codepoint (never half of a multi-byte sequence).
-void popCodepoint(std::string& s) {
-    if (s.empty()) return;
-    s.pop_back();
-    while (!s.empty() && isContinuationByte(static_cast<unsigned char>(s.back()))) s.pop_back();
-}
-
-// `cell` normalised to exactly `cols` display columns: padded with spaces, or
-// ellipsis-truncated when it is wider. Keeps every column to the right of it in
-// place — including while the async signature fill still shows "…".
-std::string padTo(std::string cell, std::size_t cols) {
-    if (displayWidth(cell) > cols) {
-        while (displayWidth(cell) > cols - 1) popCodepoint(cell);
-        cell += "…";
-    }
-    cell.append(cols - displayWidth(cell), ' ');
-    return cell;
+std::string formatModuleDetailLine(const DetailRow& row) {
+    std::string out = row.label + ":";
+    if (out.size() < kModuleDetailLabelWidth)
+        out.resize(kModuleDetailLabelWidth, ' ');
+    else
+        out += ' ';
+    out += row.value;
+    return out;
 }
 
 // Row cells, named so the two strings cannot be passed the wrong way round.
@@ -102,13 +85,13 @@ std::string formatModuleRow(const core::LoadedModule& m, const ModuleRowCells& c
     // scroll affordance, and Name(28)+1+Signed(20)+1+Ref(4)+1+Size(8)+2 = 65 —
     // so Name, Signed, Ref and Size all survive at 80 columns and Used-by is the
     // cell that clips.
-    static constexpr std::size_t kSignedCols = 20;
-    const std::string signedCell = padTo(cells.signature, kSignedCols);
+    const std::string nameCell = core::padToWidth(m.name, ModulesVM::kNameCols);
+    const std::string signedCell = core::padToWidth(cells.signature, kSignedCols);
     std::array<char, kRowBufferSize> row{};
     // snprintf is the only practical way to reproduce the fixed printf-style
     // column alignment shared byte-for-byte with T11/T12.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-    std::snprintf(row.data(), row.size(), "%-28s %s %4ld %7lluK  %s", m.name.c_str(),
+    std::snprintf(row.data(), row.size(), "%s %s %4ld %7lluK  %s", nameCell.c_str(),
                   signedCell.c_str(), m.refCount,
                   static_cast<unsigned long long>(m.sizeBytes / kBytesPerKb),
                   cells.holders.c_str());
@@ -150,24 +133,52 @@ int restoreSelection(const std::vector<std::optional<std::string>>& rowNames,
     return std::clamp(current, 0, rowCount - 1);
 }
 
-void appendModuleInfo(std::vector<std::string>& out, const core::Result<core::Driver>& info) {
-    if (!info) return;
-    if (!info->version.empty()) out.push_back("Version: " + info->version);
-    if (!info->path.empty()) out.push_back("Path:    " + info->path);
-    out.push_back("Signed:  " + signatureLabel(*info));
-    if (info->dependencies.empty()) return;
-    std::string deps;
-    for (const auto& d : info->dependencies) {
-        if (!deps.empty()) deps += ", ";
-        deps += d;
+DetailSection buildDepsSection(const core::Result<core::Driver>& info,
+                               const core::Result<core::ModprobeInfo>& mp) {
+    DetailSection depsSec{.title = "Dependencies and configuration", .rows = {}};
+    if (info && !info->dependencies.empty()) {
+        std::string deps;
+        for (const auto& d : info->dependencies) {
+            if (!deps.empty()) deps += ", ";
+            deps += d;
+        }
+        depsSec.rows.push_back(makeModuleRow("Depends", std::move(deps), /*monospace=*/true));
     }
-    out.push_back("Depends: " + deps);
+    if (mp) {
+        if (const auto& options = mp->options; options && !options->empty()) {
+            depsSec.rows.push_back(makeModuleRow("Options", *options, /*monospace=*/true));
+        }
+        if (mp->blacklisted) {
+            depsSec.rows.push_back(
+                makeModuleRow("modprobe.d", "blacklisted", false, DetailRowKind::Warning));
+        }
+    }
+    return depsSec;
 }
 
-void appendModprobeInfo(std::vector<std::string>& out, const core::Result<core::ModprobeInfo>& mp) {
-    if (!mp) return;
-    if (const auto& options = mp->options) out.push_back("Options: " + *options);
-    if (mp->blacklisted) out.emplace_back("modprobe.d: blacklisted");
+void appendModuleInfoSections(DetailDocument& doc, DetailSection& mainSection,
+                              const core::Result<core::Driver>& info,
+                              const core::Result<core::ModprobeInfo>& mp) {
+    if (info) {
+        if (!info->version.empty()) {
+            mainSection.rows.push_back(makeModuleRow("Version", info->version, /*monospace=*/true));
+        }
+        if (!info->path.empty()) {
+            mainSection.rows.push_back(makeModuleRow("Path", info->path, /*monospace=*/true));
+        }
+    }
+    doc.sections.push_back(std::move(mainSection));
+
+    if (info) {
+        DetailSection sec{.title = "Security and signature", .rows = {}};
+        sec.rows.push_back(
+            makeModuleRow("Signed", signatureLabel(*info), false,
+                          info->isSigned ? DetailRowKind::KeyValue : DetailRowKind::Warning));
+        doc.sections.push_back(std::move(sec));
+    }
+    if (auto depsSec = buildDepsSection(info, mp); !depsSec.rows.empty()) {
+        doc.sections.push_back(std::move(depsSec));
+    }
 }
 
 }  // namespace
@@ -339,8 +350,8 @@ std::string ModulesVM::columnHeader() const {
     static constexpr std::size_t kRowBufferSize = 128;
     std::array<char, kRowBufferSize> row{};
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-    std::snprintf(row.data(), row.size(), "%-28s %-20s %4s %8s  %s", "Name", "Signed", "Ref",
-                  "Size", "Used-by");
+    std::snprintf(row.data(), row.size(), "%-*s %-*s %4s %8s  %s", kNameCols, "Name",
+                  static_cast<int>(kSignedCols), "Signed", "Ref", "Size", "Used-by");
     return {row.data()};
 }
 
@@ -400,24 +411,34 @@ std::string ModulesVM::banner() const {
     return bannerLine().text;
 }
 
-std::vector<std::string> ModulesVM::detailLines() const {
+DetailDocument ModulesVM::detailDocument() const {
     const auto name = selectedModule();
-    if (!name) return {"(no module selected)"};
-    std::vector<std::string> out;
-    out.push_back("Module:  " + *name);
-    // R4: the row shows a criticality MARKER; the word and the risk it names
-    // belong here, so the marker never has to carry its meaning alone. Read from
-    // the same snapshot entry the row was formatted from (criticalityForRow), so
-    // the two can never describe different modules.
+    if (!name) return DetailDocument{.emptyMessage = "(no module selected)", .sections = {}};
+    DetailDocument doc;
+    DetailSection mainSec{.title = "Module", .rows = {}};
+    mainSec.rows.push_back(makeModuleRow("Module", *name, /*monospace=*/true));
     if (const auto level = criticalityForRow(selected_);
         level && *level != core::Criticality::Ordinary) {
-        out.push_back(std::string("Risk:    ") + core::displayCriticality(*level) + " — " +
-                      (*level == core::Criticality::Essential
-                           ? "unloading this may make the system unusable"
-                           : "in use or security-enforcing; unloading will be felt"));
+        mainSec.rows.push_back(
+            makeModuleRow("Risk",
+                          std::string(core::displayCriticality(*level)) + " — " +
+                              (*level == core::Criticality::Essential
+                                   ? "unloading this may make the system unusable"
+                                   : "in use or security-enforcing; unloading will be felt"),
+                          false, DetailRowKind::Warning));
     }
-    appendModuleInfo(out, facade_.moduleDetail(*name));
-    appendModprobeInfo(out, facade_.modprobeDetail(*name));
+    appendModuleInfoSections(doc, mainSec, facade_.moduleDetail(*name),
+                             facade_.modprobeDetail(*name));
+    return doc;
+}
+
+std::vector<std::string> ModulesVM::detailLines() const {
+    const DetailDocument doc = detailDocument();
+    if (doc.emptyMessage.has_value()) return {*doc.emptyMessage};
+    std::vector<std::string> out;
+    for (const auto& section : doc.sections) {
+        for (const auto& row : section.rows) out.push_back(formatModuleDetailLine(row));
+    }
     return out;
 }
 

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "devmgr/app/application_facade.hpp"
+#include "devmgr/app/detail_document.hpp"
 #include "devmgr/app/ui_dispatcher.hpp"
 #include "devmgr/core/events.hpp"
 #include "devmgr/core/snapshot_models.hpp"
@@ -53,6 +54,7 @@ class SnapshotsVM {
     // The sentence that replaces this view's content when the running platform
     // has no snapshot store at all; nullopt otherwise.
     std::optional<std::string> unsupportedContent() const;
+    DetailDocument detailDocument() const;
     std::vector<std::string> detailLines() const;  // full id, parent, payload counts
 
     // Case-insensitive substring over id, trigger and reason (snapshot-ui

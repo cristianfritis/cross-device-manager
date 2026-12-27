@@ -309,16 +309,61 @@ def capture_gui(width, height, outdir):
 # --------------------------------------------------------------------------
 # TUI -- a fixed-size pane and capture-pane. No driver (D3).
 # --------------------------------------------------------------------------
-def capture_tui(width, height, outdir, no_color=False):
+def _capture_tui_longrow(sess, outpath):
+    """Select the fixture's 86-char long-named row via filter, focus the detail
+    pane with Tab, scroll through it, and return cleanly to the unfiltered list."""
+    subprocess.run(["tmux", "send-keys", "-t", sess, "/"], check=False)
+    time.sleep(0.4)
+    subprocess.run(["tmux", "send-keys", "-t", sess, "-l", "Extremely Long"], check=False)
+    time.sleep(0.4)
+    subprocess.run(["tmux", "send-keys", "-t", sess, "Enter"], check=False)
+    time.sleep(0.6)
+    frames = [
+        subprocess.run(["tmux", "capture-pane", "-p", "-t", sess],
+                       capture_output=True, text=True).stdout
+    ]
+    # Focus detail pane with Tab and scroll down so wrapped bottom fields land on screen.
+    subprocess.run(["tmux", "send-keys", "-t", sess, "Tab"], check=False)
+    time.sleep(0.4)
+    for _ in range(3):
+        subprocess.run(["tmux", "send-keys", "-t", sess, "PageDown"], check=False)
+        time.sleep(0.4)
+        frames.append(
+            subprocess.run(["tmux", "capture-pane", "-p", "-t", sess],
+                           capture_output=True, text=True).stdout
+        )
+    # Escape returns Detail -> List (never exits), then clear filter via '/' + Escape.
+    subprocess.run(["tmux", "send-keys", "-t", sess, "Escape"], check=False)
+    time.sleep(0.4)
+    subprocess.run(["tmux", "send-keys", "-t", sess, "/"], check=False)
+    time.sleep(0.3)
+    subprocess.run(["tmux", "send-keys", "-t", sess, "Escape"], check=False)
+    time.sleep(0.6)
+    with open(outpath, "w") as fh:
+        fh.write("\n---FRAME---\n".join(frames))
+
+
+def capture_tui(width, height, outdir, no_color=False, glyph_mode="unicode"):
     os.makedirs(outdir, exist_ok=True)
-    sess = f"dv{width}x{height}{'nc' if no_color else ''}"
-    env = "NO_COLOR=1 " if no_color else ""
+    tier_tag = "asc" if glyph_mode == "ascii" else "uni"
+    sess = f"dv{width}x{height}{tier_tag}{'nc' if no_color else ''}"
+    env = "LC_ALL=C.UTF-8 "
+    if no_color:
+        env += "NO_COLOR=1 "
     subprocess.run(["tmux", "kill-session", "-t", sess], check=False, capture_output=True)
-    cmd = " ".join(shlex.quote(a) for a in launch(TUI_BIN))
+    argv = launch(TUI_BIN)
+    if glyph_mode == "unicode":
+        argv = argv + ["--unicode"]
+    # In ascii mode inside tmux, tmux defaults to Ascii without needing --ascii
+    # (so Ansi16+Ascii vs None+Ascii are both exercised authentically).
+    tier_suffix = "-ascii" if glyph_mode == "ascii" else ""
+    nc_suffix = "-nocolor" if no_color else ""
+    suffix = f"{tier_suffix}{nc_suffix}"
+    stderr_log = f"{outdir}/tui{suffix}.stderr.log"
+    cmd = " ".join(shlex.quote(a) for a in argv) + f" 2>{shlex.quote(stderr_log)}"
     subprocess.run(["tmux", "new-session", "-d", "-s", sess, "-x", str(width),
                     "-y", str(height), f"{env}{cmd}"], check=True)
     time.sleep(4)
-    suffix = "-nocolor" if no_color else ""
     try:
         for tab in TABS:
             pane = subprocess.run(["tmux", "capture-pane", "-p", "-t", sess],
@@ -333,6 +378,12 @@ def capture_tui(width, height, outdir, no_color=False):
                                              capture_output=True, text=True).stdout
                 with open(f"{outdir}/tui-Devices-driver{suffix}.txt", "w") as fh:
                     fh.write(driver_pane)
+                if not no_color and glyph_mode == "unicode":
+                    # Return to Bus view before capturing long-row detail recovery so
+                    # Driver view color vs NO_COLOR captures keep identical selection.
+                    subprocess.run(["tmux", "send-keys", "-t", sess, "v"], check=False)
+                    time.sleep(0.6)
+                    _capture_tui_longrow(sess, f"{outdir}/tui-Devices-longrow.txt")
             # 'm' cycles tabs -- the single tab-entry path the app itself uses.
             subprocess.run(["tmux", "send-keys", "-t", sess, "m"], check=False)
             time.sleep(1.5)
@@ -340,6 +391,38 @@ def capture_tui(width, height, outdir, no_color=False):
         subprocess.run(["tmux", "kill-session", "-t", sess], check=False,
                        capture_output=True)
     return 0
+
+
+def capture_tui_resize_recovery(outdir):
+    """Verify sub-minimum (<80x24) degradation and clean recovery back to 80x24."""
+    os.makedirs(outdir, exist_ok=True)
+    sess = "dv_resize"
+    subprocess.run(["tmux", "kill-session", "-t", sess], check=False, capture_output=True)
+    stderr_log = f"{outdir}/tui-resize.stderr.log"
+    argv = launch(TUI_BIN) + ["--unicode"]
+    cmd = " ".join(shlex.quote(a) for a in argv) + f" 2>{shlex.quote(stderr_log)}"
+    subprocess.run(["tmux", "new-session", "-d", "-s", sess, "-x", "80", "-y", "24",
+                    f"LC_ALL=C.UTF-8 {cmd}"], check=True)
+    time.sleep(3)
+    try:
+        subprocess.run(["tmux", "resize-window", "-t", sess, "-x", "70", "-y", "20"],
+                       check=False)
+        time.sleep(1.0)
+        submin = subprocess.run(["tmux", "capture-pane", "-p", "-t", sess],
+                                capture_output=True, text=True).stdout
+        with open(f"{outdir}/tui-submin.txt", "w") as fh:
+            fh.write(submin)
+
+        subprocess.run(["tmux", "resize-window", "-t", sess, "-x", "80", "-y", "24"],
+                       check=False)
+        time.sleep(1.0)
+        recovered = subprocess.run(["tmux", "capture-pane", "-p", "-t", sess],
+                                   capture_output=True, text=True).stdout
+        with open(f"{outdir}/tui-recovered.txt", "w") as fh:
+            fh.write(recovered)
+    finally:
+        subprocess.run(["tmux", "kill-session", "-t", sess], check=False,
+                       capture_output=True)
 
 
 GUI_SIZES = [(1024, 640), (800, 520)]
@@ -358,8 +441,11 @@ def sweep(outdir):
     for (w, h) in GUI_SIZES:
         rc |= capture_gui(w, h, f"{outdir}/gui/{w}x{h}")
     for (w, h) in TUI_SIZES:
-        capture_tui(w, h, f"{outdir}/tui/{w}x{h}")
-        capture_tui(w, h, f"{outdir}/tui/{w}x{h}", no_color=True)
+        capture_tui(w, h, f"{outdir}/tui/{w}x{h}", no_color=False, glyph_mode="unicode")
+        capture_tui(w, h, f"{outdir}/tui/{w}x{h}", no_color=True, glyph_mode="unicode")
+        capture_tui(w, h, f"{outdir}/tui/{w}x{h}", no_color=False, glyph_mode="ascii")
+        capture_tui(w, h, f"{outdir}/tui/{w}x{h}", no_color=True, glyph_mode="ascii")
+    capture_tui_resize_recovery(f"{outdir}/tui")
     return rc
 
 

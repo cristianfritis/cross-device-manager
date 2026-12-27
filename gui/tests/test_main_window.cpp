@@ -8,14 +8,18 @@
 #include <gtest/gtest.h>
 
 #include <QAction>
+#include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QFontDatabase>
+#include <QGuiApplication>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
 #include <QScrollBar>
 #include <QShortcut>
+#include <QSplitter>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTextEdit>
@@ -258,10 +262,11 @@ TEST(MainWindowTest, SelectionFillsDetailPaneWithKeyValueRows) {
     window.listView()->setCurrentIndex(window.listView()->model()->index(row, 0));
 
     auto* tree = window.detailTree();
-    ASSERT_GE(tree->topLevelItemCount(), 2);
-    // First detail line is "Name:    <name>" → split into ("Name", "Mouse").
-    EXPECT_EQ(tree->topLevelItem(0)->text(0), QStringLiteral("Name"));
-    EXPECT_EQ(tree->topLevelItem(0)->text(1), QStringLiteral("Mouse"));
+    ASSERT_GE(tree->topLevelItemCount(), 3);
+    // Section 0 is "Identity", row 1 is ("Name", "Mouse").
+    EXPECT_EQ(tree->topLevelItem(0)->text(0), QStringLiteral("Identity"));
+    EXPECT_EQ(tree->topLevelItem(1)->text(0), QStringLiteral("Name"));
+    EXPECT_EQ(tree->topLevelItem(1)->text(1), QStringLiteral("Mouse"));
 }
 
 TEST(MainWindowTest, SelectionSurvivesModelResetByDeviceId) {
@@ -282,7 +287,7 @@ TEST(MainWindowTest, SelectionSurvivesModelResetByDeviceId) {
     ASSERT_TRUE(f.listVm.selectedDeviceId().has_value());
     EXPECT_EQ(f.listVm.selectedDeviceId()->value, "dev-beta");
     EXPECT_EQ(window.listView()->currentIndex().row(), f.listVm.selectedRef());
-    EXPECT_EQ(window.detailTree()->topLevelItem(0)->text(1), QStringLiteral("Beta"));
+    EXPECT_EQ(window.detailTree()->topLevelItem(1)->text(1), QStringLiteral("Beta"));
 }
 
 TEST(MainWindowTest, FilterEditDrivesVmAndModel) {
@@ -488,10 +493,11 @@ TEST(MainWindowTest, ModuleDetailPaneShowsSelectedModule) {
     window.modulesView()->setCurrentIndex(window.modulesView()->model()->index(0, 0));
 
     auto* tree = window.moduleDetailTree();
-    ASSERT_GE(tree->topLevelItemCount(), 1);
-    // First detail line is "Module:  <name>" → split into ("Module", "dummy").
+    ASSERT_GE(tree->topLevelItemCount(), 2);
+    // Section 0 is "Module", row 1 is ("Module", "dummy").
     EXPECT_EQ(tree->topLevelItem(0)->text(0), QStringLiteral("Module"));
-    EXPECT_EQ(tree->topLevelItem(0)->text(1), QStringLiteral("dummy"));
+    EXPECT_EQ(tree->topLevelItem(1)->text(0), QStringLiteral("Module"));
+    EXPECT_EQ(tree->topLevelItem(1)->text(1), QStringLiteral("dummy"));
 }
 
 TEST(MainWindowTest, LoadModuleFlowsThroughTextInputAndCallback) {
@@ -1206,10 +1212,11 @@ TEST(MainWindowTest, SnapshotDetailPaneShowsSelectedSnapshot) {
     window.snapshotsView()->setCurrentIndex(window.snapshotsView()->model()->index(0, 0));
 
     auto* tree = window.snapshotsDetailTree();
-    ASSERT_GE(tree->topLevelItemCount(), 1);
-    // First detail line is "Id:      <id>" → split into ("Id", "<id>").
-    EXPECT_EQ(tree->topLevelItem(0)->text(0), QStringLiteral("Id"));
-    EXPECT_EQ(tree->topLevelItem(0)->text(1), QString::fromStdString(std::string(64, 'a')));
+    ASSERT_GE(tree->topLevelItemCount(), 2);
+    // Section 0 is "Snapshot", row 1 is ("Id", "<id>").
+    EXPECT_EQ(tree->topLevelItem(0)->text(0), QStringLiteral("Snapshot"));
+    EXPECT_EQ(tree->topLevelItem(1)->text(0), QStringLiteral("Id"));
+    EXPECT_EQ(tree->topLevelItem(1)->text(1), QString::fromStdString(std::string(64, 'a')));
 }
 
 TEST(MainWindowTest, CreateSnapshotFlowsThroughTextInputAndFacade) {
@@ -1538,8 +1545,8 @@ TEST(MainWindowTest, ListRowsElideLongValuesButDetailKeepsFullText) {
     const int row = f.firstDeviceRow();
     ASSERT_GE(row, 0);
     window.listView()->setCurrentIndex(window.listView()->model()->index(row, 0));
-    ASSERT_GE(window.detailTree()->topLevelItemCount(), 1);
-    EXPECT_EQ(window.detailTree()->topLevelItem(0)->text(1),
+    ASSERT_GE(window.detailTree()->topLevelItemCount(), 2);
+    EXPECT_EQ(window.detailTree()->topLevelItem(1)->text(1),
               QString::fromStdString(longName));  // full value, not elided
 }
 
@@ -1966,13 +1973,17 @@ TEST(MainWindowTest, UnsupportedSentenceWrapsAndNeedsNoHorizontalScroll) {
         const char* name;
         int tab;
         QListView* view;
+        QSplitter* splitter;
     };
-    const Page pages[] = {{"Modules", 1, window.modulesView()},
-                          {"Updates", 2, window.updatesView()},
-                          {"Snapshots", 3, window.snapshotsView()}};
+    const Page pages[] = {{"Modules", 1, window.modulesView(), window.modulesSplitter()},
+                          {"Updates", 2, window.updatesView(), window.updatesSplitter()},
+                          {"Snapshots", 3, window.snapshotsView(), window.snapshotsSplitter()}};
 
     for (const auto& page : pages) {
         window.tabs()->setCurrentIndex(page.tab);
+        // Exercise a narrow collection column so the sentence must wrap instead
+        // of fitting on a single line of the wider default tabular splitter.
+        page.splitter->setSizes({260, 840});
         QCoreApplication::processEvents();
         QTest::qWait(20);
 
@@ -2012,6 +2023,7 @@ TEST(MainWindowTest, LongDataRowStillElidesRatherThanWrapping) {
     window.resize(1100, 700);
     window.show();
     window.tabs()->setCurrentIndex(1);
+    window.modulesSplitter()->setSizes({260, 840});
     QCoreApplication::processEvents();
     QTest::qWait(20);
 
@@ -2130,4 +2142,227 @@ TEST(MainWindowTest, DevicesViewComboTabOrderAndSelectionWorkflow) {
     window.filterEdit()->clear();
     QCoreApplication::processEvents();
     EXPECT_EQ(window.listView()->model()->rowCount(), 2);
+}
+
+// ---- Stage P1: structured grouped details, splitters, full-width banners, copy ----
+
+namespace {
+
+QTreeWidgetItem* findDetailItem(QTreeWidget* tree, const QString& label) {
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+        auto* item = tree->topLevelItem(i);
+        if (item->text(0) == label) return item;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+TEST(MainWindowTest, StructuredDetailRendersVidPidAndSignedDriverWithoutColonSplit) {
+    Fixture f;
+    core::Device d = dev("u1", core::BusType::Usb, "HID Receiver");
+    d.vendorId = "1022";
+    d.productId = "151b";
+    d.nativeId = "/sys/devices/pci0000:00/usb1/1-1";
+    d.hardwareId = "usb:v1022p151Bd0001";
+    d.boundDriver = "usbhid";
+    f.pal.seedDevice(d);
+
+    core::Driver bound;
+    bound.name = "usbhid";
+    bound.version = "1.0";
+    bound.isSigned = true;
+    bound.signer = "Build key";
+    f.pal.seedDriver(d.nativeId, bound);
+
+    auto window = f.makeWindow();
+    f.refreshAndPump();
+
+    const int row = f.firstDeviceRow();
+    ASSERT_GE(row, 0);
+    window.listView()->setCurrentIndex(window.listView()->model()->index(row, 0));
+
+    auto* tree = window.detailTree();
+    EXPECT_EQ(tree->selectionMode(), QAbstractItemView::SingleSelection);
+
+    // Section heading is calm, bold, and non-selectable.
+    auto* idHeader = findDetailItem(tree, QStringLiteral("Identity"));
+    ASSERT_NE(idHeader, nullptr);
+    EXPECT_TRUE(idHeader->font(0).bold());
+    EXPECT_FALSE(idHeader->flags().testFlag(Qt::ItemIsSelectable));
+
+    // VID:PID stays intact in col 0 / col 1 with monospace font.
+    auto* vidPid = findDetailItem(tree, QStringLiteral("VID:PID"));
+    ASSERT_NE(vidPid, nullptr);
+    EXPECT_EQ(vidPid->text(1), QStringLiteral("1022:151b"));
+    EXPECT_EQ(vidPid->font(1).family(),
+              QFontDatabase::systemFont(QFontDatabase::FixedFont).family());
+    EXPECT_TRUE(vidPid->flags().testFlag(Qt::ItemIsSelectable));
+
+    // Signed driver row does not split on embedded ": Build key".
+    auto* boundRow = findDetailItem(tree, QStringLiteral("Bound driver"));
+    ASSERT_NE(boundRow, nullptr);
+    EXPECT_EQ(boundRow->text(1), QStringLiteral("usbhid v1.0 — signed: Build key"));
+
+    // Absent properties (Serial) are omitted.
+    EXPECT_EQ(findDetailItem(tree, QStringLiteral("Serial")), nullptr);
+}
+
+TEST(MainWindowTest, SplittersAreNonCollapsibleSizedPerTabAndPreserveManualDrags) {
+    Fixture f;
+    auto window = f.makeWindow();
+    window.resize(1024, 640);
+    window.show();
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(&window));
+
+    for (QSplitter* s : {window.devicesSplitter(), window.modulesSplitter(),
+                         window.updatesSplitter(), window.snapshotsSplitter()}) {
+        ASSERT_NE(s, nullptr);
+        EXPECT_FALSE(s->childrenCollapsible());
+    }
+
+    const QList<int> devSizes = window.devicesSplitter()->sizes();
+    const QList<int> modSizes = window.modulesSplitter()->sizes();
+    ASSERT_EQ(devSizes.size(), 2);
+    ASSERT_EQ(modSizes.size(), 2);
+    // Devices initializes near ~35/65; tabular tabs allocate a wider list pane.
+    EXPECT_LT(devSizes[0], devSizes[1]);
+    EXPECT_GT(modSizes[0], devSizes[0]);
+
+    // Manual drag is preserved across hide/show.
+    const QList<int> custom{420, 580};
+    window.devicesSplitter()->setSizes(custom);
+    window.hide();
+    window.show();
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(&window));
+    EXPECT_EQ(window.devicesSplitter()->sizes()[0], custom[0]);
+}
+
+TEST(MainWindowTest, FullWidthAvailabilityBannersSitAboveSplittersInTabOrder) {
+    Fixture f;
+    f.channel.disabledEntries = core::makeError(core::Error::Code::Io, kRawDaemonUnavailable);
+    f.facade.refresh().wait();
+    QCoreApplication::processEvents();
+
+    auto window = f.makeWindow();
+    window.resize(900, 560);
+    window.show();
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(&window));
+
+    // Devices banner sits above devicesSplitter_, NOT inside the splitter's left pane.
+    EXPECT_FALSE(window.devicesSplitter()->isAncestorOf(window.devicesBannerLabel()));
+    EXPECT_FALSE(window.modulesSplitter()->isAncestorOf(window.bannerLabel()));
+    EXPECT_FALSE(window.updatesSplitter()->isAncestorOf(window.updatesBannerLabel()));
+    EXPECT_FALSE(window.snapshotsSplitter()->isAncestorOf(window.snapshotsBannerLabel()));
+
+    // Label and Details button remain direct siblings (check_severity_role contract).
+    EXPECT_EQ(window.devicesBannerLabel()->parentWidget(),
+              window.devicesDetailsButton()->parentWidget());
+    EXPECT_EQ(window.bannerLabel()->parentWidget(), window.modulesDetailsButton()->parentWidget());
+    EXPECT_EQ(window.updatesBannerLabel()->parentWidget(),
+              window.updatesDetailsButton()->parentWidget());
+    EXPECT_EQ(window.snapshotsBannerLabel()->parentWidget(),
+              window.snapshotsDetailsButton()->parentWidget());
+
+    // Tab order visits Details ahead of filterEdit_ when degraded.
+    ASSERT_TRUE(window.devicesDetailsButton()->isVisible());
+    window.devicesDetailsButton()->setFocus(Qt::TabFocusReason);
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+    EXPECT_EQ(QApplication::focusWidget(), window.filterEdit());
+}
+
+TEST(MainWindowTest, ContextualCopyCopiesExactNativeIdAndDetailValuesWithoutToolbarPollution) {
+    Fixture f;
+    core::Device parent = dev("usb-p", core::BusType::Usb, "Fixture Root Hub");
+    parent.boundDriver = "usb";
+    parent.nativeId = "/sys/devices/pci0000:00/usb1/1-1";
+    core::Device child = dev("usb-c", core::BusType::Usb, "Fixture HID Interface");
+    child.boundDriver = "usbhid";
+    child.vendorId = "1022";
+    child.productId = "151b";
+    child.parent = parent.id;
+    child.nativeId = "/sys/devices/pci0000:00/usb1/1-1/1-1:1.0";
+    f.pal.seedDevice(parent);
+    f.pal.seedDevice(child);
+    f.seedModule("amdgpu", 0);
+    f.provider.enumerateResult_ =
+        std::vector<core::UpdateCandidate>{updateCandidate("Webcam", "1.2.2", "1.2.4", true)};
+    f.facade.refreshUpdates().get();
+    f.seedSnapshotsAndRefresh({snapMeta('a')});
+
+    auto window = f.makeWindow();
+    f.refreshAndPump();
+
+    // Neither copy action is ever added to the main toolbar.
+    const auto toolbarActions = window.toolbar()->actions();
+    EXPECT_FALSE(toolbarActions.contains(window.copyDeviceIdentityAction()));
+    for (int tab = 0; tab < 4; ++tab) {
+        EXPECT_FALSE(toolbarActions.contains(window.copyDetailValueAction(tab)));
+    }
+
+    // Switch to Driver view so the list label carries " — Fixture Root Hub".
+    window.viewCombo()->setCurrentIndex(1);
+    QCoreApplication::processEvents();
+    ASSERT_EQ(window.listView()->model()->rowCount(), 2);
+    window.listView()->setCurrentIndex(window.listView()->model()->index(1, 0));
+
+    // Copy device identity copies verbatim device.nativeId — no suffix, no quotes, no newline.
+    QClipboard* cb = QGuiApplication::clipboard();
+    ASSERT_NE(cb, nullptr);
+    cb->setText(QStringLiteral("sentinel"));
+    ASSERT_TRUE(window.copyDeviceIdentityAction()->isEnabled());
+    window.copyDeviceIdentityAction()->trigger();
+    EXPECT_EQ(cb->text(), QStringLiteral("/sys/devices/pci0000:00/usb1/1-1/1-1:1.0"));
+
+    // Invalid selection (no-match filter) disables copy and leaves clipboard untouched.
+    cb->setText(QStringLiteral("keep-me"));
+    window.filterEdit()->setText(QStringLiteral("does-not-match-anything"));
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(window.copyDeviceIdentityAction()->isEnabled());
+    window.copyDeviceIdentityAction()->trigger();
+    EXPECT_EQ(cb->text(), QStringLiteral("keep-me"));
+    window.filterEdit()->clear();
+    QCoreApplication::processEvents();
+
+    // Copy value across all four detail trees (including Ctrl+C on Devices).
+    window.listView()->setCurrentIndex(window.listView()->model()->index(1, 0));
+    auto* vidPid = findDetailItem(window.detailTree(), QStringLiteral("VID:PID"));
+    ASSERT_NE(vidPid, nullptr);
+    window.detailTree()->setCurrentItem(vidPid);
+    vidPid->setSelected(true);
+    ASSERT_TRUE(window.copyDetailValueAction(0)->isEnabled());
+    window.copyDetailValueAction(0)->trigger();
+    EXPECT_EQ(cb->text(), QStringLiteral("1022:151b"));
+
+    // Header row cannot be copied and leaves clipboard untouched.
+    window.detailTree()->clearSelection();
+    EXPECT_FALSE(window.copyDetailValueAction(0)->isEnabled());
+    window.copyDetailValueAction(0)->trigger();
+    EXPECT_EQ(cb->text(), QStringLiteral("1022:151b"));
+
+    // Modules detail copy.
+    window.tabs()->setCurrentIndex(1);
+    window.modulesView()->setCurrentIndex(window.modulesView()->model()->index(0, 0));
+    ASSERT_GE(window.moduleDetailTree()->topLevelItemCount(), 2);
+    window.moduleDetailTree()->topLevelItem(1)->setSelected(true);
+    window.copyDetailValueAction(1)->trigger();
+    EXPECT_EQ(cb->text(), QStringLiteral("amdgpu"));
+
+    // Updates detail copy.
+    window.tabs()->setCurrentIndex(2);
+    window.updatesView()->setCurrentIndex(window.updatesView()->model()->index(0, 0));
+    auto* candItem = findDetailItem(window.updatesDetailTree(), QStringLiteral("Candidate"));
+    ASSERT_NE(candItem, nullptr);
+    candItem->setSelected(true);
+    window.copyDetailValueAction(2)->trigger();
+    EXPECT_EQ(cb->text(), QStringLiteral("1.2.4"));
+
+    // Snapshots detail copy.
+    window.tabs()->setCurrentIndex(3);
+    window.snapshotsView()->setCurrentIndex(window.snapshotsView()->model()->index(0, 0));
+    auto* snapItem = findDetailItem(window.snapshotsDetailTree(), QStringLiteral("Id"));
+    ASSERT_NE(snapItem, nullptr);
+    snapItem->setSelected(true);
+    window.copyDetailValueAction(3)->trigger();
+    EXPECT_EQ(cb->text(), QString::fromStdString(std::string(64, 'a')));
 }

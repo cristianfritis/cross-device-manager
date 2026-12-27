@@ -23,6 +23,14 @@ std::vector<LegendEntry> modulesLegend(bool diagnosable) {
 }
 }  // namespace
 
+ftxui::Element renderModuleRow(std::string label, bool selected, bool listFocused,
+                               std::optional<Role> role, const Theme& theme,
+                               std::optional<render::Badge> badge) {
+    // menuRow always reserves the cursor, but only emits the badge slot when marked.
+    if (!badge) label.insert(0, "  ");
+    return render::menuRow(label, selected, listFocused, std::nullopt, role, theme, badge);
+}
+
 ftxui::Element renderModulesView(ModulesView v, const Theme& theme) {
     using namespace ftxui;
     // Structure and decorators are the prior composition; the banner now takes a
@@ -33,19 +41,21 @@ ftxui::Element renderModulesView(ModulesView v, const Theme& theme) {
     // shared sentence ahead of the posture and can outrun a narrow terminal.
     std::string bannerLine = " ";
     if (v.bannerGlyph) bannerLine += std::string(render::glyph(*v.bannerGlyph, theme)) + " ";
-    bannerLine += v.banner + " ";
+    bannerLine += render::formatChrome(v.banner, theme) + " ";
     Element banner = render::elidedText(bannerLine, theme);
     if (v.bannerRole) banner = banner | theme.decorate(*v.bannerRole);
     // Filter, then the column header, then the rows. The header is a plain muted
     // row in the pane — never a Menu entry — so it cannot be selected (R5).
     Elements listPane{std::move(v.filterInput), render::hsep(theme)};
     if (!v.columnHeader.empty()) {
-        listPane.push_back(text(" " + v.columnHeader) | theme.decorate(Role::Muted));
+        listPane.push_back(
+            renderModuleRow(std::move(v.columnHeader), false, false, Role::Muted, theme));
     }
-    listPane.push_back(std::move(v.list) | vscroll_indicator | yframe | flex);
+    listPane.push_back(render::scrollFrame(std::move(v.list), theme));
     Elements top = {
         renderTabBar(v.activeTab, theme),
-        text(fitLegend("Modules", modulesLegend(diagnosable), v.terminalWidth)) | bold,
+        text(fitLegend("Modules", modulesLegend(diagnosable), v.terminalWidth, theme.ellipsis())) |
+            bold,
         std::move(banner),
         render::hsep(theme),
         hbox({

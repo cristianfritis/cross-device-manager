@@ -16,12 +16,26 @@ constexpr int kMinDetailPane = 34;
 // Floor for the list pane — the Devices pane width, so 80 columns lands on the
 // 44/34 split that tab already ships.
 constexpr int kMinWideLeftPane = 44;
+constexpr int kMinDevicesLeftPane = 44;
+constexpr int kPreferredDevicesLeftPane = 54;
+constexpr int kDevicesLeftPercent = 45;
+constexpr int kPercentBase = 100;
 
 }  // namespace
 
 int wideLeftPaneWidth(int cols) {
     return std::clamp(cols - kSplitBorders - kMinDetailPane, kMinWideLeftPane,
                       kPreferredWideLeftPane);
+}
+
+int devicesLeftPaneWidth(int cols) {
+    // Allocate ~45% of terminal width on larger screens, clamped between 44
+    // (the 80x24 floor) and 54 (so the detail pane keeps >=64 cols at 120x32).
+    const int target = (cols * kDevicesLeftPercent) / kPercentBase;
+    const int maxByDetailFloor =
+        std::max(kMinDevicesLeftPane, cols - kSplitBorders - kMinDetailPane);
+    return std::clamp(target, kMinDevicesLeftPane,
+                      std::min(kPreferredDevicesLeftPane, maxByDetailFloor));
 }
 
 }  // namespace devmgr::tui::views

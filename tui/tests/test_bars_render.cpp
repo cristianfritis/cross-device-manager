@@ -171,7 +171,7 @@ TEST(StatusBarRender, ShowsTextReverseVideo) {
 // ---------------------------------------------------------------------------
 
 TEST(StatusBarRender, LongMessageOccupiesExactlyOneRowAtEightyColumns) {
-    const Theme theme(ColorMode::Full, false);
+    const Theme theme(ColorCapability::Ansi16, GlyphCapability::Unicode);
     const std::string longStatus =
         "Refused: firmware update for Dell Dock WD19TB requires a reboot and the device must stay "
         "connected to mains power for the whole flash, which takes about eight minutes";

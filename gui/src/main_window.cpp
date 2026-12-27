@@ -10,11 +10,14 @@
 #include <utility>
 
 #include <QAction>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QColor>
 #include <QComboBox>
 #include <QFont>
 #include <QFontDatabase>
+#include <QFontMetrics>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QInputDialog>
@@ -27,6 +30,7 @@
 #include <QPalette>
 #include <QRegularExpression>
 #include <QShortcut>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -39,6 +43,7 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include "devmgr/app/detail_document.hpp"
 #include "devmgr/core/events.hpp"
 #include "devmgr/core/models.hpp"
 
@@ -56,6 +61,79 @@ constexpr int kSnapshotsTab = 3;
 // Excluded verbs are also left out of the toolbar entirely, so this tag only
 // matters for the few actions the window hands to a context menu.
 constexpr int kNoTab = -1;
+constexpr int kCopyValueRole = Qt::UserRole + 1;
+constexpr int kMinListPaneWidth = 220;
+constexpr int kMinDetailPaneWidth = 240;
+constexpr int kTabularTargetChars = 56;
+constexpr int kTabularChromeAllowance = 36;
+constexpr int kCopyFeedbackMs = 3000;
+constexpr int kDevicesLeftPercent = 35;
+constexpr int kTabularLeftFloorPercent = 48;
+constexpr int kPercentBase = 100;
+
+// NOLINTBEGIN(cppcoreguidelines-owning-memory)
+void appendDetailRow(QTreeWidget& tree, const app::DetailRow& row, const QFont& fixedFont) {
+    auto* item = new QTreeWidgetItem(&tree);
+    const bool unlabeled = row.label.empty();
+    if (unlabeled) {
+        item->setText(0, QString::fromStdString(row.value));
+        item->setFirstColumnSpanned(true);
+    } else {
+        item->setText(0, QString::fromStdString(row.label));
+        item->setText(1, QString::fromStdString(row.value));
+    }
+    const int valueCol = unlabeled ? 0 : 1;
+    if (row.monospace) item->setFont(valueCol, fixedFont);
+    if (row.kind == app::DetailRowKind::Warning) {
+        QFont warnFont = item->font(valueCol);
+        warnFont.setBold(true);
+        item->setFont(valueCol, warnFont);
+    }
+    item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+    if (row.copyValue.has_value() && !row.copyValue->empty()) {
+        item->setData(0, kCopyValueRole, QString::fromStdString(*row.copyValue));
+    }
+}
+
+void renderDetailDocument(QTreeWidget& tree, const app::DetailDocument& doc) {
+    tree.clear();
+    if (doc.emptyMessage.has_value()) {
+        auto* item = new QTreeWidgetItem(&tree);
+        item->setText(0, QString::fromStdString(*doc.emptyMessage));
+        item->setFirstColumnSpanned(true);
+        item->setFlags(Qt::ItemIsEnabled);
+        tree.resizeColumnToContents(0);
+        return;
+    }
+
+    const QFont fixedFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    QFont headerFont = tree.font();
+    headerFont.setBold(true);
+
+    for (const auto& section : doc.sections) {
+        if (section.rows.empty()) continue;
+        if (!section.title.empty()) {
+            auto* header = new QTreeWidgetItem(&tree);
+            header->setText(0, QString::fromStdString(section.title));
+            header->setFirstColumnSpanned(true);
+            header->setFlags(Qt::ItemIsEnabled);
+            header->setFont(0, headerFont);
+        }
+        for (const auto& row : section.rows) appendDetailRow(tree, row, fixedFont);
+    }
+    tree.resizeColumnToContents(0);
+}
+// NOLINTEND(cppcoreguidelines-owning-memory)
+
+void configureSplitterPanes(QSplitter* splitter, QWidget* left, QWidget* right) {
+    splitter->setChildrenCollapsible(false);
+    left->setMinimumWidth(kMinListPaneWidth);
+    right->setMinimumWidth(kMinDetailPaneWidth);
+    splitter->addWidget(left);
+    splitter->addWidget(right);
+    splitter->setStretchFactor(0, 0);
+    splitter->setStretchFactor(1, 1);
+}
 
 // A desktop theme icon with a QStyle standard-icon fallback (DESIGN.md §4.4).
 // If neither resolves, the action stays text-only: this product draws no one-off
@@ -442,21 +520,25 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     // reappear here: the context menu is a surface too, and an excluded verb is
     // not advertised anywhere.
     if (toggleAction_->data().toInt() != kNoTab) listView_->addAction(toggleAction_);
+    copyDeviceIdentityAction_ = new QAction(QStringLiteral("Copy device identity"), this);
+    copyDeviceIdentityAction_->setEnabled(false);
+    connect(copyDeviceIdentityAction_, &QAction::triggered, this,
+            [this] { copySelectedDeviceIdentity(); });
+    listView_->addAction(copyDeviceIdentityAction_);
     listView_->setContextMenuPolicy(Qt::ActionsContextMenu);
 
     detailTree_ = new QTreeWidget;
-    detailTree_->setColumnCount(2);
-    detailTree_->setHeaderLabels({QStringLiteral("Field"), QStringLiteral("Value")});
-    detailTree_->setRootIsDecorated(false);
-    detailTree_->setSelectionMode(QAbstractItemView::NoSelection);
+    configureDetailTree(detailTree_, devicesCopyValueAction_, /*includeDeviceIdCopy=*/true);
 
     // devmgrd owns every mutation verb on this page and the disabled-state
     // overlay behind its rows, so an unreachable daemon is explained here too
-    // (§14 F1). The row collapses to nothing while the daemon is serving.
+    // (§14 F1). Full-width above the splitter; collapses when healthy.
     const AvailabilityBanner devicesBanner = makeAvailabilityBanner();
+    devicesBannerRow_ = devicesBanner.row;
     devicesBannerLabel_ = devicesBanner.label;
     devicesDetailsButton_ = devicesBanner.details;
     devicesDiagnosticLabel_ = devicesBanner.diagnostic;
+    devicesBannerRow_->setVisible(false);
     devicesBannerLabel_->setVisible(false);
     connect(devicesDetailsButton_, &QToolButton::toggled, this,
             [this](bool) { updateDevicesDisclosure(); });
@@ -464,19 +546,22 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     auto* left = new QWidget;
     auto* leftLayout = new QVBoxLayout(left);
     leftLayout->setContentsMargins(0, 0, 0, 0);
-    leftLayout->addWidget(devicesBanner.row);
-    leftLayout->addWidget(devicesDiagnosticLabel_);
     leftLayout->addWidget(filterRow);
     leftLayout->addWidget(listView_);
 
-    auto* splitter = new QSplitter;
-    splitter->addWidget(left);
-    splitter->addWidget(detailTree_);
-    splitter->setStretchFactor(1, 1);
+    devicesSplitter_ = new QSplitter;
+    configureSplitterPanes(devicesSplitter_, left, detailTree_);
 
-    // Modules page: banner + filter + fixed-column list left, detail right —
-    // the T11 TUI screen, in widgets.
+    auto* devicesPage = new QWidget;
+    auto* devicesPageLayout = new QVBoxLayout(devicesPage);
+    devicesPageLayout->setContentsMargins(0, 0, 0, 0);
+    devicesPageLayout->addWidget(devicesBannerRow_);
+    devicesPageLayout->addWidget(devicesDiagnosticLabel_);
+    devicesPageLayout->addWidget(devicesSplitter_, 1);
+
+    // Modules page: full-width banner above splitter; filter + list left, detail right.
     const AvailabilityBanner modulesBanner = makeAvailabilityBanner();
+    modulesBannerRow_ = modulesBanner.row;
     bannerLabel_ = modulesBanner.label;
     modulesDetailsButton_ = modulesBanner.details;
     modulesDiagnosticLabel_ = modulesBanner.diagnostic;
@@ -492,55 +577,33 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     modulesView_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     modulesView_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     moduleDetailTree_ = new QTreeWidget;
-    moduleDetailTree_->setColumnCount(2);
-    moduleDetailTree_->setHeaderLabels({QStringLiteral("Field"), QStringLiteral("Value")});
-    moduleDetailTree_->setRootIsDecorated(false);
-    moduleDetailTree_->setSelectionMode(QAbstractItemView::NoSelection);
+    configureDetailTree(moduleDetailTree_, modulesCopyValueAction_, /*includeDeviceIdCopy=*/false);
 
     auto* modulesLeft = new QWidget;
     auto* modulesLeftLayout = new QVBoxLayout(modulesLeft);
     modulesLeftLayout->setContentsMargins(0, 0, 0, 0);
-    modulesLeftLayout->addWidget(modulesBanner.row);
-    modulesLeftLayout->addWidget(modulesDiagnosticLabel_);
     modulesLeftLayout->addWidget(moduleFilterEdit_);
     modulesLeftLayout->addWidget(modulesView_);
-    auto* modulesSplitter = new QSplitter;
-    modulesSplitter->addWidget(modulesLeft);
-    modulesSplitter->addWidget(moduleDetailTree_);
-    modulesSplitter->setStretchFactor(1, 1);
+    modulesSplitter_ = new QSplitter;
+    configureSplitterPanes(modulesSplitter_, modulesLeft, moduleDetailTree_);
 
-    // Updates page: availability/reboot/Secure Boot banner + durable request
-    // banner + fixed-column update list left, update detail pane right — the
-    // T11 TUI Updates screen, in widgets. No filter input: UpdatesVM exposes
-    // none (mirrors the TUI shape).
-    updatesBannerLabel_ = new QLabel;
-    // Hand-built rather than from makeAvailabilityBanner(), which is why it
-    // missed the wrap the other two banners get there (task 12b).
-    updatesBannerLabel_->setWordWrap(true);
-    // Disclosure for the raw backend detail (backend-availability spec: the
-    // diagnostic is preserved but never primary). A checkable button rather than
-    // a tooltip: a tooltip is pointer-only, so the detail would be unreachable
-    // by keyboard and assistive technology. Both it and the region below appear
-    // only while a backend is degraded.
-    updatesDetailsButton_ = new QToolButton;
-    updatesDetailsButton_->setCheckable(true);
-    updatesDetailsButton_->setText(QStringLiteral("Details ▾"));
-    updatesDetailsButton_->setAccessibleName(QStringLiteral("Backend diagnostics"));
-    updatesDetailsButton_->setAccessibleDescription(
-        QStringLiteral("Show the raw diagnostic text for an unavailable backend"));
-    updatesDetailsButton_->setFocusPolicy(Qt::StrongFocus);  // in the tab order
-    updatesDetailsButton_->setVisible(false);
-    updatesDiagnosticLabel_ = new QLabel;
-    updatesDiagnosticLabel_->setWordWrap(true);
-    // Read-only, but selectable by keyboard as well as mouse so the text can be
-    // read and copied without a pointer.
-    updatesDiagnosticLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse |
-                                                     Qt::TextSelectableByKeyboard);
-    updatesDiagnosticLabel_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    updatesDiagnosticLabel_->setVisible(false);
+    auto* modulesPage = new QWidget;
+    auto* modulesPageLayout = new QVBoxLayout(modulesPage);
+    modulesPageLayout->setContentsMargins(0, 0, 0, 0);
+    modulesPageLayout->addWidget(modulesBannerRow_);
+    modulesPageLayout->addWidget(modulesDiagnosticLabel_);
+    modulesPageLayout->addWidget(modulesSplitter_, 1);
+
+    // Updates page: consolidated full-width banner + durable request banner above splitter.
+    const AvailabilityBanner updatesBanner = makeAvailabilityBanner();
+    updatesBannerRow_ = updatesBanner.row;
+    updatesBannerLabel_ = updatesBanner.label;
+    updatesDetailsButton_ = updatesBanner.details;
+    updatesDiagnosticLabel_ = updatesBanner.diagnostic;
     connect(updatesDetailsButton_, &QToolButton::toggled, this,
             [this](bool) { updateAvailabilityDisclosure(); });
     requestBannerLabel_ = new QLabel;
+    requestBannerLabel_->setWordWrap(true);
     requestBannerLabel_->setVisible(false);  // shown only while requestBanner() is non-empty
     styleAsWarning(*requestBannerLabel_);
     updateModel_ = new UpdateListModel(updatesVm_, this);
@@ -554,57 +617,27 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     updatesView_->setContextMenuPolicy(Qt::ActionsContextMenu);
 
     updatesDetailTree_ = new QTreeWidget;
-    updatesDetailTree_->setColumnCount(2);
-    updatesDetailTree_->setHeaderLabels({QStringLiteral("Field"), QStringLiteral("Value")});
-    updatesDetailTree_->setRootIsDecorated(false);
-    updatesDetailTree_->setSelectionMode(QAbstractItemView::NoSelection);
+    configureDetailTree(updatesDetailTree_, updatesCopyValueAction_, /*includeDeviceIdCopy=*/false);
 
-    auto* updatesLeft = new QWidget;
-    auto* updatesLeftLayout = new QVBoxLayout(updatesLeft);
-    updatesLeftLayout->setContentsMargins(0, 0, 0, 0);
-    // Banner row: the sentence, then the disclosure pushed to the trailing edge.
-    // The revealed region sits directly under it, so the detail reads as
-    // belonging to the note rather than floating in the page.
-    auto* updatesBannerRow = new QWidget;
-    auto* updatesBannerRowLayout = new QHBoxLayout(updatesBannerRow);
-    updatesBannerRowLayout->setContentsMargins(0, 0, 0, 0);
-    updatesBannerRowLayout->addWidget(updatesBannerLabel_, 1);
-    updatesBannerRowLayout->addWidget(updatesDetailsButton_, 0);
-    updatesLeftLayout->addWidget(updatesBannerRow);
-    updatesLeftLayout->addWidget(updatesDiagnosticLabel_);
-    updatesLeftLayout->addWidget(requestBannerLabel_);
-    updatesLeftLayout->addWidget(updatesView_);
-    auto* updatesSplitter = new QSplitter;
-    updatesSplitter->addWidget(updatesLeft);
-    updatesSplitter->addWidget(updatesDetailTree_);
-    updatesSplitter->setStretchFactor(1, 1);
+    updatesSplitter_ = new QSplitter;
+    configureSplitterPanes(updatesSplitter_, updatesView_, updatesDetailTree_);
 
-    // Snapshots page: counts banner + fixed-column snapshot list left, snapshot
-    // detail pane right — the Phase 7 TUI Snapshots screen, in widgets. beta-06
-    // task 3.3 adds the filter field, the Diff/History views and the durable
-    // recovery-guidance surface, keeping parity with the TUI tab.
-    snapshotsBannerLabel_ = new QLabel;
-    // Hand-built rather than from makeAvailabilityBanner(), which is why it
-    // missed the wrap the other two banners get there (task 12b).
-    snapshotsBannerLabel_->setWordWrap(true);
-    snapshotsBannerLabel_->setVisible(false);  // no counts to show until the tab is entered (B4)
-    // The Updates disclosure, verbatim, for the backend this page reads: the
-    // snapshot list comes from devmgrd, so an unreachable daemon is explained
-    // here and its raw detail is reachable by keyboard here (§13).
-    snapshotsDetailsButton_ = new QToolButton;
-    snapshotsDetailsButton_->setCheckable(true);
-    snapshotsDetailsButton_->setText(QStringLiteral("Details ▾"));
-    snapshotsDetailsButton_->setAccessibleName(QStringLiteral("Backend diagnostics"));
-    snapshotsDetailsButton_->setAccessibleDescription(
-        QStringLiteral("Show the raw diagnostic text for an unavailable backend"));
-    snapshotsDetailsButton_->setFocusPolicy(Qt::StrongFocus);  // in the tab order
-    snapshotsDetailsButton_->setVisible(false);
-    snapshotsDiagnosticLabel_ = new QLabel;
-    snapshotsDiagnosticLabel_->setWordWrap(true);
-    snapshotsDiagnosticLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse |
-                                                       Qt::TextSelectableByKeyboard);
-    snapshotsDiagnosticLabel_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    snapshotsDiagnosticLabel_->setVisible(false);
+    auto* updatesPage = new QWidget;
+    auto* updatesPageLayout = new QVBoxLayout(updatesPage);
+    updatesPageLayout->setContentsMargins(0, 0, 0, 0);
+    updatesPageLayout->addWidget(updatesBannerRow_);
+    updatesPageLayout->addWidget(updatesDiagnosticLabel_);
+    updatesPageLayout->addWidget(requestBannerLabel_);
+    updatesPageLayout->addWidget(updatesSplitter_, 1);
+
+    // Snapshots page: consolidated full-width banner above splitter; filter + list left.
+    const AvailabilityBanner snapshotsBanner = makeAvailabilityBanner();
+    snapshotsBannerRow_ = snapshotsBanner.row;
+    snapshotsBannerLabel_ = snapshotsBanner.label;
+    snapshotsDetailsButton_ = snapshotsBanner.details;
+    snapshotsDiagnosticLabel_ = snapshotsBanner.diagnostic;
+    snapshotsBannerRow_->setVisible(false);
+    snapshotsBannerLabel_->setVisible(false);  // no counts until tab is entered (B4)
     connect(snapshotsDetailsButton_, &QToolButton::toggled, this,
             [this](bool) { updateSnapshotsDisclosure(); });
     snapshotModel_ = new SnapshotListModel(snapshotsVm_, this);
@@ -626,10 +659,8 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     snapshotsView_->setContextMenuPolicy(Qt::ActionsContextMenu);
 
     snapshotsDetailTree_ = new QTreeWidget;
-    snapshotsDetailTree_->setColumnCount(2);
-    snapshotsDetailTree_->setHeaderLabels({QStringLiteral("Field"), QStringLiteral("Value")});
-    snapshotsDetailTree_->setRootIsDecorated(false);
-    snapshotsDetailTree_->setSelectionMode(QAbstractItemView::NoSelection);
+    configureDetailTree(snapshotsDetailTree_, snapshotsCopyValueAction_,
+                        /*includeDeviceIdCopy=*/false);
 
     // Read-only diff view, fixed font so the shared fixed-column diff rows line
     // up exactly as they do in the terminal.
@@ -645,15 +676,6 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     auto* snapshotsLeft = new QWidget;
     auto* snapshotsLeftLayout = new QVBoxLayout(snapshotsLeft);
     snapshotsLeftLayout->setContentsMargins(0, 0, 0, 0);
-    // Banner row shaped exactly like the Updates page's: sentence, then the
-    // disclosure at the trailing edge, then the revealed region under it.
-    auto* snapshotsBannerRow = new QWidget;
-    auto* snapshotsBannerRowLayout = new QHBoxLayout(snapshotsBannerRow);
-    snapshotsBannerRowLayout->setContentsMargins(0, 0, 0, 0);
-    snapshotsBannerRowLayout->addWidget(snapshotsBannerLabel_, 1);
-    snapshotsBannerRowLayout->addWidget(snapshotsDetailsButton_, 0);
-    snapshotsLeftLayout->addWidget(snapshotsBannerRow);
-    snapshotsLeftLayout->addWidget(snapshotsDiagnosticLabel_);
     snapshotsLeftLayout->addWidget(snapshotFilterEdit_);
     snapshotsLeftLayout->addWidget(snapshotsView_);
 
@@ -665,21 +687,21 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     snapshotGuidanceLabel_->setAccessibleName(QStringLiteral("Restore recovery guidance"));
     snapshotGuidanceLabel_->hide();
 
-    auto* snapshotsSplitter = new QSplitter;
-    snapshotsSplitter->addWidget(snapshotsLeft);
-    snapshotsSplitter->addWidget(snapshotsDetailStack_);
-    snapshotsSplitter->setStretchFactor(1, 1);
+    snapshotsSplitter_ = new QSplitter;
+    configureSplitterPanes(snapshotsSplitter_, snapshotsLeft, snapshotsDetailStack_);
 
     auto* snapshotsPage = new QWidget;
     auto* snapshotsPageLayout = new QVBoxLayout(snapshotsPage);
     snapshotsPageLayout->setContentsMargins(0, 0, 0, 0);
-    snapshotsPageLayout->addWidget(snapshotsSplitter);
+    snapshotsPageLayout->addWidget(snapshotsBannerRow_);
+    snapshotsPageLayout->addWidget(snapshotsDiagnosticLabel_);
+    snapshotsPageLayout->addWidget(snapshotsSplitter_, 1);
     snapshotsPageLayout->addWidget(snapshotGuidanceLabel_);
 
     tabs_ = new QTabWidget;
-    tabs_->addTab(splitter, QStringLiteral("Devices"));
-    tabs_->addTab(modulesSplitter, QStringLiteral("Modules"));
-    tabs_->addTab(updatesSplitter, tr("Updates"));
+    tabs_->addTab(devicesPage, QStringLiteral("Devices"));
+    tabs_->addTab(modulesPage, QStringLiteral("Modules"));
+    tabs_->addTab(updatesPage, tr("Updates"));
     tabs_->addTab(snapshotsPage, tr("Snapshots"));
     setCentralWidget(tabs_);
 
@@ -755,16 +777,19 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
         connect(jump, &QShortcut::activated, this, [this, i] { tabs_->setCurrentIndex(i); });
     }
 
-    // Explicit tab order per page follows the visual reading order — filter,
-    // view selector (on Devices), list, detail (DESIGN.md §10.1). Qt scopes
-    // focus traversal to the current page's subtree, so each page's chain is
-    // set independently.
+    // Explicit tab order per page follows visual reading order: full-width
+    // availability disclosure (when visible) -> filter -> view selector ->
+    // collection list -> detail pane (DESIGN.md §10.1).
+    setTabOrder(devicesDetailsButton_, filterEdit_);
     setTabOrder(filterEdit_, viewCombo_);
     setTabOrder(viewCombo_, listView_);
     setTabOrder(listView_, detailTree_);
+    setTabOrder(modulesDetailsButton_, moduleFilterEdit_);
     setTabOrder(moduleFilterEdit_, modulesView_);
     setTabOrder(modulesView_, moduleDetailTree_);
+    setTabOrder(updatesDetailsButton_, updatesView_);
     setTabOrder(updatesView_, updatesDetailTree_);
+    setTabOrder(snapshotsDetailsButton_, snapshotFilterEdit_);
     setTabOrder(snapshotFilterEdit_, snapshotsView_);
     setTabOrder(snapshotsView_, snapshotsDetailStack_);
 
@@ -951,54 +976,18 @@ void MainWindow::syncSelectionFromVm() {
 }
 
 void MainWindow::updateDetailPane() {
-    detailTree_->clear();
-    for (const std::string& line : detailVm_.lines(listVm_.selectedDeviceId())) {
-        // Parented to detailTree_ — the tree deletes its items.
-        // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-        auto* item = new QTreeWidgetItem(detailTree_);
-        const std::size_t colon = line.find(':');
-        if (colon == std::string::npos) {
-            item->setText(0, QString::fromStdString(line));
-        } else {
-            item->setText(0, QString::fromStdString(line.substr(0, colon)).trimmed());
-            item->setText(1, QString::fromStdString(line.substr(colon + 1)).trimmed());
-        }
-    }
-    detailTree_->resizeColumnToContents(0);
+    renderDetailDocument(*detailTree_, detailVm_.detailDocument(listVm_.selectedDeviceId()));
+    updateDetailCopyAction(detailTree_, devicesCopyValueAction_);
 }
 
 void MainWindow::updateModuleDetailPane() {
-    moduleDetailTree_->clear();
-    for (const std::string& line : modulesVm_.detailLines()) {
-        // Parented to moduleDetailTree_ — the tree deletes its items.
-        // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-        auto* item = new QTreeWidgetItem(moduleDetailTree_);
-        const std::size_t colon = line.find(':');
-        if (colon == std::string::npos) {
-            item->setText(0, QString::fromStdString(line));
-        } else {
-            item->setText(0, QString::fromStdString(line.substr(0, colon)).trimmed());
-            item->setText(1, QString::fromStdString(line.substr(colon + 1)).trimmed());
-        }
-    }
-    moduleDetailTree_->resizeColumnToContents(0);
+    renderDetailDocument(*moduleDetailTree_, modulesVm_.detailDocument());
+    updateDetailCopyAction(moduleDetailTree_, modulesCopyValueAction_);
 }
 
 void MainWindow::updateUpdatesDetailPane() {
-    updatesDetailTree_->clear();
-    for (const std::string& line : updatesVm_.detailLines()) {
-        // Parented to updatesDetailTree_ — the tree deletes its items.
-        // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-        auto* item = new QTreeWidgetItem(updatesDetailTree_);
-        const std::size_t colon = line.find(':');
-        if (colon == std::string::npos) {
-            item->setText(0, QString::fromStdString(line));
-        } else {
-            item->setText(0, QString::fromStdString(line.substr(0, colon)).trimmed());
-            item->setText(1, QString::fromStdString(line.substr(colon + 1)).trimmed());
-        }
-    }
-    updatesDetailTree_->resizeColumnToContents(0);
+    renderDetailDocument(*updatesDetailTree_, updatesVm_.detailDocument());
+    updateDetailCopyAction(updatesDetailTree_, updatesCopyValueAction_);
 }
 
 void MainWindow::updateSnapshotsDetailPane() {
@@ -1024,20 +1013,115 @@ void MainWindow::updateSnapshotsDetailPane() {
     snapshotGuidanceLabel_->setText(guidanceText.trimmed());
     snapshotGuidanceLabel_->setVisible(!guidance.empty());
 
-    snapshotsDetailTree_->clear();
-    for (const std::string& line : snapshotsVm_.detailLines()) {
-        // Parented to snapshotsDetailTree_ — the tree deletes its items.
-        // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-        auto* item = new QTreeWidgetItem(snapshotsDetailTree_);
-        const std::size_t colon = line.find(':');
-        if (colon == std::string::npos) {
-            item->setText(0, QString::fromStdString(line));
-        } else {
-            item->setText(0, QString::fromStdString(line.substr(0, colon)).trimmed());
-            item->setText(1, QString::fromStdString(line.substr(colon + 1)).trimmed());
-        }
+    renderDetailDocument(*snapshotsDetailTree_, snapshotsVm_.detailDocument());
+    updateDetailCopyAction(snapshotsDetailTree_, snapshotsCopyValueAction_);
+}
+
+QAction* MainWindow::copyDetailValueAction(int tab) const {
+    switch (tab) {
+        case kDevicesTab:
+            return devicesCopyValueAction_;
+        case kModulesTab:
+            return modulesCopyValueAction_;
+        case kUpdatesTab:
+            return updatesCopyValueAction_;
+        case kSnapshotsTab:
+            return snapshotsCopyValueAction_;
+        default:
+            return nullptr;
     }
-    snapshotsDetailTree_->resizeColumnToContents(0);
+}
+
+// NOLINTBEGIN(cppcoreguidelines-owning-memory)
+void MainWindow::configureDetailTree(QTreeWidget* tree, QAction*& copyActionOut,
+                                     bool includeDeviceIdCopy) {
+    tree->setColumnCount(2);
+    tree->setHeaderLabels({QStringLiteral("Field"), QStringLiteral("Value")});
+    tree->setRootIsDecorated(false);
+    tree->setSelectionMode(QAbstractItemView::SingleSelection);
+    tree->setSelectionBehavior(QAbstractItemView::SelectRows);
+    tree->setWordWrap(true);
+    tree->setUniformRowHeights(false);
+
+    copyActionOut = new QAction(QStringLiteral("Copy value"), tree);
+    copyActionOut->setShortcut(QKeySequence::Copy);
+    copyActionOut->setShortcutContext(Qt::WidgetShortcut);
+    copyActionOut->setEnabled(false);
+    connect(copyActionOut, &QAction::triggered, this,
+            [this, tree] { copySelectedDetailValue(tree); });
+    tree->addAction(copyActionOut);
+    if (includeDeviceIdCopy && copyDeviceIdentityAction_ != nullptr) {
+        tree->addAction(copyDeviceIdentityAction_);
+    }
+    tree->setContextMenuPolicy(Qt::ActionsContextMenu);
+    connect(tree->selectionModel(), &QItemSelectionModel::selectionChanged, this,
+            [this, tree, copyActionOut] { updateDetailCopyAction(tree, copyActionOut); });
+}
+// NOLINTEND(cppcoreguidelines-owning-memory)
+
+void MainWindow::updateDetailCopyAction(QTreeWidget* tree, QAction* copyAction) {
+    if (tree == nullptr || copyAction == nullptr) return;
+    const auto selectedItems = tree->selectedItems();
+    const QVariant val =
+        selectedItems.isEmpty() ? QVariant{} : selectedItems.front()->data(0, kCopyValueRole);
+    copyAction->setEnabled(val.isValid() && !val.toString().isEmpty());
+}
+
+void MainWindow::copySelectedDetailValue(QTreeWidget* tree) {
+    if (tree == nullptr) return;
+    const auto selectedItems = tree->selectedItems();
+    if (selectedItems.isEmpty()) return;
+    const QVariant val = selectedItems.front()->data(0, kCopyValueRole);
+    if (!val.isValid()) return;
+    const QString text = val.toString();
+    if (text.isEmpty()) return;
+    if (QClipboard* cb = QGuiApplication::clipboard(); cb != nullptr) {
+        cb->setText(text);
+        showCopyStatus(QStringLiteral("Copied value."));
+    }
+}
+
+void MainWindow::copySelectedDeviceIdentity() {
+    const auto id = listVm_.selectedDeviceId();
+    const auto device = id ? facade_.findById(*id) : std::nullopt;
+    if (!device || device->nativeId.empty()) return;
+    if (QClipboard* cb = QGuiApplication::clipboard(); cb != nullptr) {
+        cb->setText(QString::fromStdString(device->nativeId));
+        showCopyStatus(QStringLiteral("Copied device identity."));
+    }
+}
+
+void MainWindow::showCopyStatus(const QString& message) {
+    if (tabs_->currentIndex() == kUpdatesTab && !updatesVm_.installProgressText().empty()) return;
+    statusBar()->showMessage(message, kCopyFeedbackMs);
+}
+
+void MainWindow::applyInitialSplitterSizes() {
+    const int total = std::max(width(), minimumWidth());
+    const int maxLeft = std::max(kMinListPaneWidth, total - kMinDetailPaneWidth);
+    const int devicesLeft =
+        std::clamp((total * kDevicesLeftPercent) / kPercentBase, kMinListPaneWidth, maxLeft);
+    devicesSplitter_->setSizes({devicesLeft, std::max(kMinDetailPaneWidth, total - devicesLeft)});
+
+    const QFontMetrics fm(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    const int metricWidth = fm.horizontalAdvance(QString(kTabularTargetChars, QLatin1Char('M'))) +
+                            kTabularChromeAllowance;
+    const int tabularFloor =
+        std::max(kMinListPaneWidth, (total * kTabularLeftFloorPercent) / kPercentBase);
+    const int tabularLeft =
+        std::clamp(std::max(metricWidth, tabularFloor), kMinListPaneWidth, maxLeft);
+    const QList<int> tabularSizes{tabularLeft, std::max(kMinDetailPaneWidth, total - tabularLeft)};
+    modulesSplitter_->setSizes(tabularSizes);
+    updatesSplitter_->setSizes(tabularSizes);
+    snapshotsSplitter_->setSizes(tabularSizes);
+}
+
+void MainWindow::showEvent(QShowEvent* event) {
+    QMainWindow::showEvent(event);
+    if (!initialSplittersApplied_) {
+        initialSplittersApplied_ = true;
+        applyInitialSplitterSizes();
+    }
 }
 
 // The three widgets every availability banner row needs, wired identically:
@@ -1074,8 +1158,10 @@ MainWindow::AvailabilityBanner MainWindow::makeAvailabilityBanner() {
     b.diagnostic->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     b.diagnostic->setVisible(false);
     b.row = new QWidget;
+    b.row->setAutoFillBackground(true);
+    b.row->setBackgroundRole(QPalette::Window);
     auto* rowLayout = new QHBoxLayout(b.row);
-    rowLayout->setContentsMargins(0, 0, 0, 0);
+    rowLayout->setContentsMargins(4, 2, 4, 2);
     rowLayout->addWidget(b.label, 1);
     rowLayout->addWidget(b.details, 0);
     return b;
@@ -1101,6 +1187,7 @@ void MainWindow::updateDevicesBannerLabel() {
     QFont font = devicesBannerLabel_->font();
     font.setBold(warn);
     devicesBannerLabel_->setFont(font);
+    devicesBannerRow_->setVisible(degraded);
     devicesBannerLabel_->setVisible(degraded);  // healthy ⇒ no row at all, as in the TUI
     devicesDetailsButton_->setVisible(degraded);
     if (!degraded) devicesDetailsButton_->setChecked(false);
@@ -1132,6 +1219,7 @@ void MainWindow::updateModulesBannerLabel() {
     QFont font = bannerLabel_->font();
     font.setBold(line.severity == app::StatusSeverity::Warning);
     bannerLabel_->setFont(font);
+    modulesBannerRow_->setVisible(!line.text.empty() || degraded);
     bannerLabel_->setVisible(!line.text.empty());
     modulesDetailsButton_->setVisible(degraded);
     if (!degraded) modulesDetailsButton_->setChecked(false);
@@ -1169,6 +1257,7 @@ void MainWindow::updateSnapshotsBannerLabel() {
     QFont font = snapshotsBannerLabel_->font();
     font.setBold(warn);
     snapshotsBannerLabel_->setFont(font);
+    snapshotsBannerRow_->setVisible(!banner.empty() || degraded);
     snapshotsBannerLabel_->setVisible(!banner.empty());
     snapshotsDetailsButton_->setVisible(degraded);
     if (!degraded) snapshotsDetailsButton_->setChecked(false);  // no stale region left open
@@ -1206,6 +1295,8 @@ void MainWindow::updateUpdatesBannerLabel() {
     QFont font = updatesBannerLabel_->font();
     font.setBold(warn);
     updatesBannerLabel_->setFont(font);
+    updatesBannerRow_->setVisible(!banner.empty() || degraded);
+    updatesBannerLabel_->setVisible(!banner.empty());
     updatesDetailsButton_->setVisible(degraded);
     // A backend that recovered must not leave a stale region open behind it.
     if (!degraded) updatesDetailsButton_->setChecked(false);
@@ -1373,6 +1464,11 @@ void MainWindow::updateDeviceVerbEnablement(bool daemonUp, const QString& blocke
     const auto id = listVm_.selectedDeviceId();
     const auto device =
         (tabs_->currentIndex() == kDevicesTab && id) ? facade_.findById(*id) : std::nullopt;
+    if (copyDeviceIdentityAction_ != nullptr) {
+        const auto anySelectedDev = id ? facade_.findById(*id) : std::nullopt;
+        copyDeviceIdentityAction_->setEnabled(anySelectedDev.has_value() &&
+                                              !anySelectedDev->nativeId.empty());
+    }
     if (!device) {  // not on the Devices tab, or no device selected
         toggleAction_->setEnabled(false);
         toggleAction_->setText(QStringLiteral("Disable"));

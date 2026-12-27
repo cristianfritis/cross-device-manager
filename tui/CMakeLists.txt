@@ -19,8 +19,9 @@ add_library(devmgr_tui_render STATIC
     src/views/modules_view.cpp
     src/views/updates_view.cpp
     src/views/snapshots_view.cpp)
-target_include_directories(devmgr_tui_render PUBLIC ${CMAKE_SOURCE_DIR})
-target_link_libraries(devmgr_tui_render PUBLIC ftxui::dom ftxui::screen)
+target_include_directories(devmgr_tui_render PUBLIC ${CMAKE_SOURCE_DIR}
+                                                    ${CMAKE_SOURCE_DIR}/app/include)
+target_link_libraries(devmgr_tui_render PUBLIC devmgr_core ftxui::dom ftxui::screen)
 target_compile_features(devmgr_tui_render PUBLIC cxx_std_20)
 
 add_executable(devmgr-tui
@@ -46,7 +47,25 @@ install(TARGETS devmgr-tui RUNTIME DESTINATION bin COMPONENT runtime)
 # one enumeration + row-count line, never entering the alternate screen.
 add_test(NAME devmgr_tui_selftest COMMAND devmgr-tui --self-test)
 set_tests_properties(devmgr_tui_selftest PROPERTIES
-    PASS_REGULAR_EXPRESSION "self-test rows: [0-9]+")
+    PASS_REGULAR_EXPRESSION "self-test rows: [0-9]+"
+    FAIL_REGULAR_EXPRESSION "tui theme resolved")
+
+# Verify --self-test stdout stays machine-compatible across capability flags/envs
+# (diagnostics must never pollute stdout).
+add_test(NAME devmgr_tui_selftest_ascii COMMAND devmgr-tui --self-test --ascii)
+set_tests_properties(devmgr_tui_selftest_ascii PROPERTIES
+    PASS_REGULAR_EXPRESSION "self-test rows: [0-9]+"
+    FAIL_REGULAR_EXPRESSION "tui theme resolved")
+add_test(NAME devmgr_tui_selftest_unicode COMMAND devmgr-tui --self-test --unicode)
+set_tests_properties(devmgr_tui_selftest_unicode PROPERTIES
+    ENVIRONMENT "TERM=xterm-256color;LC_ALL=C.UTF-8"
+    PASS_REGULAR_EXPRESSION "self-test rows: [0-9]+"
+    FAIL_REGULAR_EXPRESSION "tui theme resolved")
+add_test(NAME devmgr_tui_selftest_nocolor COMMAND devmgr-tui --self-test --no-color)
+set_tests_properties(devmgr_tui_selftest_nocolor PROPERTIES
+    ENVIRONMENT "TERM=linux;NO_COLOR=1"
+    PASS_REGULAR_EXPRESSION "self-test rows: [0-9]+"
+    FAIL_REGULAR_EXPRESSION "tui theme resolved")
 
 # Render tests (docs/DESIGN.md §12.1): the pure presentation layer exercised
 # against fixed FTXUI screens. Same GTest harness as tests/, but a separate
@@ -64,6 +83,7 @@ add_executable(devmgr_tui_tests
     tests/test_states_matrix.cpp
     tests/test_selection_render.cpp
     tests/test_detail_pane_render.cpp
+    tests/test_width_render.cpp
     tests/test_min_size_render.cpp
     tests/test_pane_layout.cpp)
 target_include_directories(devmgr_tui_tests PRIVATE ${CMAKE_SOURCE_DIR})

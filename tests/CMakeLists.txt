@@ -31,6 +31,7 @@ add_executable(devmgr_tests
     unit/test_application_facade_updates.cpp
     unit/test_device_list_vm.cpp
     unit/test_device_detail_vm.cpp
+    unit/test_detail_document.cpp
     unit/test_hotplug_service.cpp
     unit/test_status_line_vm.cpp
     unit/test_critical_device_guard.cpp
@@ -40,6 +41,7 @@ add_executable(devmgr_tests
     unit/test_update_models.cpp
     unit/test_updates_vm.cpp
     unit/test_snapshots_vm.cpp
+    unit/test_terminal_width.cpp
     unit/test_tui_state_roles.cpp
 )
 target_link_libraries(devmgr_tests PRIVATE devmgr_core devmgr_app GTest::gtest GTest::gtest_main)

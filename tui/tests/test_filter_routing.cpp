@@ -110,5 +110,76 @@ TEST(FilterRouting, DeviceViewToggleIsScopedToDevicesListFocusAfterFilterRouting
     }
 }
 
+TEST(FocusRouting, ModalBeatsFilterDetailAndList) {
+    for (const nav::PaneFocus focus :
+         {nav::PaneFocus::Filter, nav::PaneFocus::List, nav::PaneFocus::Detail}) {
+        EXPECT_EQ(nav::routeFocusKey(true, focus, ftxui::Event::Tab),
+                  nav::FocusKeyAction::ModalHandled);
+        EXPECT_EQ(nav::routeFocusKey(true, focus, ftxui::Event::Escape),
+                  nav::FocusKeyAction::ModalHandled);
+        EXPECT_EQ(nav::routeFocusKey(true, focus, ftxui::Event::Character("q")),
+                  nav::FocusKeyAction::ModalHandled);
+    }
+}
+
+TEST(FocusRouting, TabCyclesBetweenListAndDetailWithoutTrap) {
+    EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::List, ftxui::Event::Tab),
+              nav::FocusKeyAction::FocusDetail);
+    EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::List, ftxui::Event::TabReverse),
+              nav::FocusKeyAction::FocusDetail);
+    EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::Detail, ftxui::Event::Tab),
+              nav::FocusKeyAction::FocusList);
+    EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::Detail, ftxui::Event::TabReverse),
+              nav::FocusKeyAction::FocusList);
+}
+
+TEST(FocusRouting, EscapeFromDetailReturnsToListInsteadOfQuitting) {
+    EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::Detail, ftxui::Event::Escape),
+              nav::FocusKeyAction::FocusList);
+    EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::List, ftxui::Event::Escape),
+              nav::FocusKeyAction::DispatchCommand);
+}
+
+TEST(FocusRouting, DetailFocusScrollsAndIsolatesListOnlyVerbs) {
+    EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::Detail, ftxui::Event::ArrowUp),
+              nav::FocusKeyAction::DetailScrollUp);
+    EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::Detail, ftxui::Event::ArrowDown),
+              nav::FocusKeyAction::DetailScrollDown);
+    EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::Detail, ftxui::Event::PageUp),
+              nav::FocusKeyAction::DetailPageUp);
+    EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::Detail, ftxui::Event::PageDown),
+              nav::FocusKeyAction::DetailPageDown);
+    EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::Detail, ftxui::Event::Home),
+              nav::FocusKeyAction::DetailScrollHome);
+    EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::Detail, ftxui::Event::End),
+              nav::FocusKeyAction::DetailScrollEnd);
+
+    for (const char* verb : {"v", "e", "U", "B", "l", "u", "s", "d", "h", "x"}) {
+        EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::Detail, ftxui::Event::Character(verb)),
+                  nav::FocusKeyAction::SwallowInDetail)
+            << "list-only verb leaked in Detail focus: " << verb;
+    }
+
+    // Global navigation/quit/filter/diagnostics remain reachable from Detail.
+    for (const char* globalKey : {"m", "q", "i", "/", "1", "2", "3", "4"}) {
+        EXPECT_EQ(
+            nav::routeFocusKey(false, nav::PaneFocus::Detail, ftxui::Event::Character(globalKey)),
+            nav::FocusKeyAction::DispatchCommand)
+            << "global key blocked in Detail focus: " << globalKey;
+    }
+}
+
+TEST(FocusRouting, FilterFocusReceivesLiteralCharactersWithoutFiringCommands) {
+    for (const char* k : kCommandKeys) {
+        EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::Filter, ftxui::Event::Character(k)),
+                  nav::FocusKeyAction::PassToFilter)
+            << "command key leaked in Filter focus: " << k;
+    }
+    EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::Filter, ftxui::Event::Return),
+              nav::FocusKeyAction::FilterToList);
+    EXPECT_EQ(nav::routeFocusKey(false, nav::PaneFocus::Filter, ftxui::Event::Escape),
+              nav::FocusKeyAction::ClearFilterToList);
+}
+
 }  // namespace
 }  // namespace devmgr::tui

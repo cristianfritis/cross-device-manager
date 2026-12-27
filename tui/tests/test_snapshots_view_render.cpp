@@ -60,9 +60,11 @@ views::SnapshotsView masterDetailView() {
 }
 
 TEST(SnapshotsViewRender, ComposesFrameAtEverySize) {
-    const Theme theme(ColorMode::Full, false);
+    const Theme theme(ColorCapability::Ansi16, GlyphCapability::Unicode);
     for (Size s : kSizes) {
-        ftxui::Screen screen = renderTo(views::renderSnapshotsView(masterDetailView(), theme), s);
+        auto v = masterDetailView();
+        v.terminalWidth = s.w;
+        ftxui::Screen screen = renderTo(views::renderSnapshotsView(std::move(v), theme), s);
         EXPECT_TRUE(screenContains(screen, "Snapshots"));          // tab bar + legend
         EXPECT_TRUE(screenContains(screen, "HEAD @ a1b2c3"));      // banner
         EXPECT_TRUE(screenContains(screen, "Loaded snapshots."));  // status

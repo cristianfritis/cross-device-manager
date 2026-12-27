@@ -20,7 +20,7 @@ ftxui::Element renderStatusBar(const std::string& text, std::optional<Role> role
     // B6); it also demands the full string width from the layout. The explicit
     // height clamp makes the one-row guarantee structural rather than a property
     // of whatever the message happens to contain.
-    Element e = render::elidedText(" " + text + " ", theme);
+    Element e = render::elidedText(" " + render::formatChrome(text, theme) + " ", theme);
     if (role) e = e | theme.decorate(*role);
     return e | inverted | size(HEIGHT, EQUAL, 1);
 }

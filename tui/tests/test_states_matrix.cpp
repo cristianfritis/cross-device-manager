@@ -420,8 +420,8 @@ TEST(ColourIndependence, FullViewsHaveNoHueInMono) {
 // Proven per view by the box-drawing set being present in full mode and absent
 // in plain (the scroll affordance's heavy glyphs are excluded from that set).
 TEST(ColourIndependence, BordersDegradeToAsciiInPlain) {
-    const Theme full(ColorMode::Full, false);
-    const Theme plain(ColorMode::Plain, false);
+    const Theme full(ColorCapability::Ansi16, GlyphCapability::Unicode);
+    const Theme plain(ColorCapability::None, GlyphCapability::Ascii);
     const StateCase prompt = listStates(deviceRows).at(2);
     EXPECT_TRUE(hasBoxDrawing(renderTo(buildDevices(prompt, full), {120, 32}))) << "devices full";
     EXPECT_FALSE(hasBoxDrawing(renderTo(buildDevices(prompt, plain), {120, 32})))

@@ -48,6 +48,9 @@ struct ModulesView {
     // yields the roomiest legend — the behaviour before this field existed.
     int terminalWidth = 0;
 };
+ftxui::Element renderModuleRow(std::string label, bool selected, bool listFocused,
+                               std::optional<Role> role, const Theme& theme,
+                               std::optional<render::Badge> badge = std::nullopt);
 ftxui::Element renderModulesView(ModulesView view, const Theme& theme);
 
 }  // namespace devmgr::tui::views

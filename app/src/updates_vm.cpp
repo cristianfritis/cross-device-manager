@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "devmgr/core/backend_wording.hpp"
+#include "devmgr/core/terminal_width.hpp"
 
 namespace devmgr::app {
 namespace {
@@ -23,19 +24,32 @@ constexpr const char* kPlaceholderRow = "(no updates available)";
 constexpr const char* kLoadingRow = "(checking for updates)";
 constexpr const char* kRemoteOnlyGuidance = "external download required — run `fwupdmgr update`";
 
-// Fixed-column update row (byte-frozen, shared with T11/T12 — V3: the emitted
-// format IS the parity contract, single-sourced here).
+constexpr std::size_t kUpdateProviderCols = 6;
+constexpr std::size_t kUpdateNameCols = 30;
+constexpr std::size_t kUpdateVersionCols = 12;
+constexpr std::size_t kUpdateDetailLabelWidth = 11;
+
+// Fixed-column update row using terminal display-cell widths so multi-byte
+// UTF-8, CJK wide glyphs, and combining marks never slice mid-codepoint or
+// drift columns while keeping ASCII rows byte-identical.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 std::string formatRow(const std::string& provider, const std::string& name,
                       const std::string& current, const std::string& candidate,
                       const std::string& marker) {
-    static constexpr std::size_t kRowBufferSize = 128;
-    std::array<char, kRowBufferSize> row{};
-    // snprintf reproduces the fixed printf-style column alignment shared
-    // byte-for-byte with both UIs (ModulesVM D-6 idiom).
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-    std::snprintf(row.data(), row.size(), "%-6s %-30.30s %-12.12s -> %-12.12s %s", provider.c_str(),
-                  name.c_str(), current.c_str(), candidate.c_str(), marker.c_str());
-    return {row.data()};
+    return core::padToWidth(provider, kUpdateProviderCols, "") + " " +
+           core::padToWidth(name, kUpdateNameCols, "") + " " +
+           core::padToWidth(current, kUpdateVersionCols, "") + " -> " +
+           core::padToWidth(candidate, kUpdateVersionCols, "") + " " + marker;
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+DetailRow makeUpdateKvRow(std::string label, std::string value, bool monospace = false) {
+    std::string copy = value;
+    return DetailRow{.label = std::move(label),
+                     .value = std::move(value),
+                     .kind = DetailRowKind::KeyValue,
+                     .monospace = monospace,
+                     .copyValue = std::move(copy)};
 }
 
 bool hasLocalRelease(const core::UpdateCandidate& c) {
@@ -103,13 +117,25 @@ bool allProvidersAvailable(const std::vector<core::UpdateProviderState>& snapsho
         snapshot, [](const core::UpdateProviderState& s) { return s.availability.available; });
 }
 
-void appendReleaseLines(std::vector<std::string>& out, const core::UpdateCandidate& c) {
+DetailSection buildReleaseSection(const core::UpdateCandidate& c) {
+    DetailSection section{.title = "Releases", .rows = {}};
     for (const auto& r : c.releases) {
-        std::string line = "Release " + r.version + (r.localCab ? " [local]" : " [remote]");
-        if (!r.summary.empty()) line += " — " + r.summary;
-        out.push_back(std::move(line));
+        std::string val = r.localCab ? "[local]" : "[remote]";
+        if (!r.summary.empty()) val += " — " + r.summary;
+        section.rows.push_back(DetailRow{.label = "Release " + r.version,
+                                         .value = std::move(val),
+                                         .kind = DetailRowKind::ListItem,
+                                         .monospace = false,
+                                         .copyValue = r.version});
     }
-    if (remoteOnly(c)) out.emplace_back(kRemoteOnlyGuidance);
+    if (remoteOnly(c)) {
+        section.rows.push_back(DetailRow{.label = "",
+                                         .value = kRemoteOnlyGuidance,
+                                         .kind = DetailRowKind::Prose,
+                                         .monospace = false,
+                                         .copyValue = std::nullopt});
+    }
+    return section;
 }
 
 // Restores the highlighted candidate by (providerId, id) after a rebuild, then clamps.
@@ -392,23 +418,70 @@ std::string UpdatesVM::installProgressText() const {
     return progressText_;
 }
 
-std::vector<std::string> UpdatesVM::detailLines() const {
+std::optional<std::string> UpdatesVM::selectedCandidateId() const {
+    const auto key = selectedKey();
+    if (!key) return std::nullopt;
+    return key->first + ":" + key->second;
+}
+
+DetailDocument UpdatesVM::detailDocument() const {
     const auto* c = selectedCandidate();
-    if (c == nullptr) return {"(no update selected)"};
-    std::vector<std::string> out;
-    out.push_back("Device:    " + c->displayName);
-    out.push_back("Provider:  " + c->providerId);
-    out.push_back("Current:   " + c->currentVersion);
-    if (c->candidateVersion) out.push_back("Candidate: " + *c->candidateVersion);
-    out.push_back(std::string("Updatable: ") + (c->facts.updatable ? "yes" : "no"));
-    if (c->facts.needsRebootAfterUpdate) out.emplace_back("Reboot required after update");
-    for (const auto& [key, value] : c->details) {
-        std::string line = key;
-        line += ": ";
-        line += value;
-        out.push_back(std::move(line));
+    if (c == nullptr) return DetailDocument{.emptyMessage = "(no update selected)", .sections = {}};
+    DetailDocument doc;
+    DetailSection mainSec{.title = "Update", .rows = {}};
+    mainSec.rows.push_back(makeUpdateKvRow("Device", c->displayName));
+    mainSec.rows.push_back(makeUpdateKvRow("Provider", c->providerId, /*monospace=*/true));
+    mainSec.rows.push_back(makeUpdateKvRow("Current", c->currentVersion, /*monospace=*/true));
+    if (c->candidateVersion) {
+        mainSec.rows.push_back(
+            makeUpdateKvRow("Candidate", *c->candidateVersion, /*monospace=*/true));
     }
-    appendReleaseLines(out, *c);
+    mainSec.rows.push_back(makeUpdateKvRow("Updatable", c->facts.updatable ? "yes" : "no"));
+    if (c->facts.needsRebootAfterUpdate) {
+        mainSec.rows.push_back(DetailRow{.label = "",
+                                         .value = "Reboot required after update",
+                                         .kind = DetailRowKind::Warning,
+                                         .monospace = false,
+                                         .copyValue = std::nullopt});
+    }
+    doc.sections.push_back(std::move(mainSec));
+
+    if (!c->details.empty()) {
+        DetailSection propsSec{.title = "Properties", .rows = {}};
+        for (const auto& [key, value] : c->details) {
+            propsSec.rows.push_back(makeUpdateKvRow(key, value, /*monospace=*/true));
+        }
+        doc.sections.push_back(std::move(propsSec));
+    }
+    if (auto relSec = buildReleaseSection(*c); !relSec.rows.empty()) {
+        doc.sections.push_back(std::move(relSec));
+    }
+    return doc;
+}
+
+std::vector<std::string> UpdatesVM::detailLines() const {
+    const DetailDocument doc = detailDocument();
+    if (doc.emptyMessage.has_value()) return {*doc.emptyMessage};
+    std::vector<std::string> out;
+    for (const auto& section : doc.sections) {
+        for (const auto& row : section.rows) {
+            if (row.label.empty()) {
+                out.push_back(row.value);
+            } else if (row.kind == DetailRowKind::ListItem) {
+                out.push_back(row.label + " " + row.value);
+            } else if (section.title == "Properties") {
+                out.push_back(row.label + ": " + row.value);
+            } else {
+                std::string line = row.label + ":";
+                if (line.size() < kUpdateDetailLabelWidth)
+                    line.resize(kUpdateDetailLabelWidth, ' ');
+                else
+                    line += ' ';
+                line += row.value;
+                out.push_back(std::move(line));
+            }
+        }
+    }
     return out;
 }
 

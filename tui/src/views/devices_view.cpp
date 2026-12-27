@@ -25,10 +25,12 @@ std::vector<LegendEntry> devicesLegend(bool diagnosable) {
 ftxui::Element renderDeviceRow(const std::string& label, bool selected, bool listFocused,
                                std::optional<render::Glyph> statusGlyph, std::optional<Role> role,
                                const Theme& theme, std::optional<render::Badge> badge) {
-    // Devices share the one selection treatment every list uses; render::menuRow
-    // layers the status glyph and role colour on top (both nullopt here reproduce
-    // the plain row byte-for-byte).
-    return render::menuRow(label, selected, listFocused, statusGlyph, role, theme, badge);
+    // Reserve the 2-cell criticality badge slot on unbadged device rows (those
+    // carrying a status glyph) so badged and unbadged rows start at the exact
+    // same terminal column, matching renderModuleRow().
+    std::string alignedLabel = label;
+    if (statusGlyph.has_value() && !badge.has_value()) alignedLabel.insert(0, "  ");
+    return render::menuRow(alignedLabel, selected, listFocused, statusGlyph, role, theme, badge);
 }
 
 ftxui::Element renderDevicesView(DevicesView v, const Theme& theme) {
@@ -39,32 +41,32 @@ ftxui::Element renderDevicesView(DevicesView v, const Theme& theme) {
     // banner and the diagnostics region below are the Updates view's, verbatim —
     // same rows, same order, same legend rule.
     const bool diagnosable = !v.diagnosticLines.empty();
-    const std::string title =
-        "Devices · " + (v.viewLabel.empty() ? std::string("Bus") : v.viewLabel) + " view";
+    const std::string title = "Devices " + std::string(theme.midDot()) + " " +
+                              (v.viewLabel.empty() ? std::string("Bus") : v.viewLabel) + " view";
     Elements top = {
         renderTabBar(v.activeTab, theme),
-        text(fitLegend(title, devicesLegend(diagnosable), v.terminalWidth)) | bold,
+        text(fitLegend(title, devicesLegend(diagnosable), v.terminalWidth, theme.ellipsis())) |
+            bold,
     };
     if (!v.banner.empty()) {
         std::string bannerLine = " ";
         if (v.bannerGlyph) bannerLine += std::string(render::glyph(*v.bannerGlyph, theme)) + " ";
-        bannerLine += v.banner + " ";
+        bannerLine += render::formatChrome(v.banner, theme) + " ";
         Element banner = render::elidedText(bannerLine, theme);
         if (v.bannerRole) banner = banner | theme.decorate(*v.bannerRole);
         top.push_back(std::move(banner));
     }
     top.push_back(render::hsep(theme));
-    top.push_back(
-        hbox({
-            render::regionFrame(vbox({
-                                    std::move(v.filterInput),
-                                    render::hsep(theme),
-                                    std::move(v.deviceList) | vscroll_indicator | yframe | flex,
-                                }) | size(WIDTH, EQUAL, v.leftPaneWidth),
-                                theme),
-            render::regionFrame(std::move(v.detail), theme) | flex,
-        }) |
-        flex);
+    top.push_back(hbox({
+                      render::regionFrame(vbox({
+                                              std::move(v.filterInput),
+                                              render::hsep(theme),
+                                              render::scrollFrame(std::move(v.deviceList), theme),
+                                          }) | size(WIDTH, EQUAL, v.leftPaneWidth),
+                                          theme),
+                      render::regionFrame(std::move(v.detail), theme) | flex,
+                  }) |
+                  flex);
     if (diagnosable && v.showDiagnostics) {
         top.push_back(render::hsep(theme));
         top.push_back(text(" -- Diagnostics -- ") | theme.decorate(Role::Muted));

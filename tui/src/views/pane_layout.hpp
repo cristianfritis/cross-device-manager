@@ -31,4 +31,9 @@ namespace devmgr::tui::views {
 // view functions stay pure (docs/DESIGN.md §8).
 [[nodiscard]] int wideLeftPaneWidth(int cols);
 
+// Responsive width of the LEFT (collection) pane for the Devices tab: stays at
+// 44 columns at the 80x24 minimum (44/34 split) and expands moderately on wider
+// terminals while keeping the detail pane generous.
+[[nodiscard]] int devicesLeftPaneWidth(int cols);
+
 }  // namespace devmgr::tui::views

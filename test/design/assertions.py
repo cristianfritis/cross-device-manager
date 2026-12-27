@@ -118,7 +118,9 @@ def check_hidden_is_not_showing(gui_dir, fails):
 
 
 def check_no_clipped_controls(gui_dir, fails, width, height):
-    """10.1: primary controls can never be squeezed off-screen."""
+    """10.1: primary controls (toolbar, full-width banner, filter/view bar,
+    lists, and detail trees) can never be squeezed off-screen."""
+    primary_roles = {"push button", "toggle button", "combo box", "text", "list", "tree", "table"}
     for tab in TABS:
         p = f"{gui_dir}/gui-{tab}.json"
         if not os.path.exists(p):
@@ -128,16 +130,21 @@ def check_no_clipped_controls(gui_dir, fails, width, height):
         if frame is None or not frame["extents"]:
             continue
         fx, fy, fw, fh = frame["extents"]
-        bar = find_role(tree, "tool bar")
-        if bar is None:
-            continue
-        for c in bar["children"]:
-            if not c.get("showing") or not c["name"].strip() or not c["extents"]:
+        for n in showing(tree):
+            if not n.get("extents"):
                 continue
-            x, y, w, h = c["extents"]
+            is_banner = n["role"] == "label" and "unavailable" in n["name"]
+            if n["role"] not in primary_roles and not is_banner:
+                continue
+            if n["role"] == "push button" and not n["name"].strip():
+                continue
+            x, y, w, h = n["extents"]
+            if w <= 0 or h <= 0:
+                continue
             if x < fx or y < fy or x + w > fx + fw or y + h > fy + fh:
                 fails.add("clipped-control",
-                          f"{tab}@{width}x{height}: '{c['name']}' extends outside the window")
+                          f"{tab}@{width}x{height}: {n['role']} '{n['name']}' extends outside "
+                          f"the window ({x},{y},{w},{h} vs {fx},{fy},{fw},{fh})")
 
 
 def check_legend_completeness(tui_root, sizes, fails):
@@ -177,34 +184,80 @@ def check_quit_always_discoverable(tui_root, sizes, fails):
                           f"{tab}@{w}x{h}: no q= shortcut in legend '{line}'")
 
 
-def _without_focused_row(text):
-    """Drop the focus-marked row before comparing two separate renders.
-
-    FTXUI scrolls the FOCUSED row horizontally to reveal its tail, and how far
-    it has scrolled when the pane is captured differs between launches -- the
-    same row reads `> ad` in one run and `> tad` in the next for `acpi_tad`.
-    That artifact was recorded on 2026-07-27 as pre-existing and out of scope.
-
-    It carries no colour information, so excluding exactly that row keeps this
-    check comparing what it is about -- whether the TEXT changes when colour is
-    removed -- instead of failing on a horizontal scroll offset. Every other row,
-    including all status and banner text, is still compared byte for byte.
-    """
-    return [ln for ln in text.splitlines() if not ln.lstrip("│").startswith(">")]
-
-
 def check_color_independence(tui_root, sizes, fails):
     """10: never communicate state by colour alone. capture-pane strips SGR, so
-    the coloured and NO_COLOR renders must carry identical text."""
+    the coloured and NO_COLOR renders must carry byte-identical text across
+    every row including the focused row, in both Unicode and Ascii glyph tiers."""
     for tab in TABS:
         for (w, h) in sizes:
-            a = f"{tui_root}/{w}x{h}/tui-{tab}.txt"
-            b = f"{tui_root}/{w}x{h}/tui-{tab}-nocolor.txt"
-            if not (os.path.exists(a) and os.path.exists(b)):
+            for tier_label, tier_suffix in (("unicode", ""), ("ascii", "-ascii")):
+                a = f"{tui_root}/{w}x{h}/tui-{tab}{tier_suffix}.txt"
+                b = f"{tui_root}/{w}x{h}/tui-{tab}{tier_suffix}-nocolor.txt"
+                if not (os.path.exists(a) and os.path.exists(b)):
+                    continue
+                if open(a).read().splitlines() != open(b).read().splitlines():
+                    fails.add("color-independence",
+                              f"{tab}@{w}x{h} ({tier_label}): text differs between coloured "
+                              f"and NO_COLOR renders")
+
+
+def check_tui_ascii_tier(tui_root, sizes, fails):
+    """Verify Ascii glyph tier emits pure ASCII UI chrome without box drawing."""
+    box_chars = set("─│┃╭╮╰╯├┤┌┐└┘·—…")
+    for tab in TABS:
+        for (w, h) in sizes:
+            p = f"{tui_root}/{w}x{h}/tui-{tab}-ascii.txt"
+            if not os.path.exists(p):
                 continue
-            if _without_focused_row(open(a).read()) != _without_focused_row(open(b).read()):
-                fails.add("color-independence",
-                          f"{tab}@{w}x{h}: text differs between coloured and NO_COLOR renders")
+            text = open(p).read()
+            bad = sorted({ch for ch in text if ch in box_chars})
+            if bad:
+                fails.add("ascii-chrome",
+                          f"{tab}@{w}x{h} (ascii): non-ASCII UI chrome leaked: {bad}")
+
+
+def check_tui_long_value_recovery(tui_root, sizes, fails):
+    """Verify the fixture's 86-char device name is recoverable in full in the
+    TUI detail pane at 120x32, 100x28, and 80x24 via wrapping + scrolling."""
+    full_tokens = [
+        "Fixture", "Extremely", "Long", "Device", "Name", "For", "Elision",
+        "Testing", "Across", "Both", "Surfaces", "0123456789",
+    ]
+    for (w, h) in sizes:
+        p = f"{tui_root}/{w}x{h}/tui-Devices-longrow.txt"
+        if not os.path.exists(p):
+            fails.add("tui-long-value-detail",
+                      f"TUI@{w}x{h}: long-row detail recovery capture missing ({p})")
+            continue
+        raw = open(p).read()
+        # Extract right-hand detail pane interior across all captured scroll frames
+        # and collapse line breaks so wrapped words/tokens reconstruct cleanly.
+        detail_chunks = []
+        for ln in raw.splitlines():
+            bars = [idx for idx, ch in enumerate(ln) if ch == "│"]
+            if len(bars) >= 2:
+                detail_chunks.append(ln[bars[-2] + 1:bars[-1]].strip(" ┃"))
+        joined_space = " ".join(c for c in detail_chunks if c)
+        joined_compact = "".join(detail_chunks)
+        missing = [t for t in full_tokens if t not in joined_space and t not in joined_compact]
+        if missing:
+            fails.add("tui-long-value-detail",
+                      f"TUI@{w}x{h}: long fixture device name not fully recovered in detail pane "
+                      f"(missing tokens: {missing})")
+
+
+def check_tui_resize_recovery(tui_root, fails):
+    """Verify sub-minimum (<80x24) degradation and clean recovery to 80x24."""
+    sub = f"{tui_root}/tui-submin.txt"
+    rec = f"{tui_root}/tui-recovered.txt"
+    if not (os.path.exists(sub) and os.path.exists(rec)):
+        return
+    sub_text = open(sub).read()
+    rec_text = open(rec).read()
+    if "80x24" not in sub_text and "too small" not in sub_text.lower():
+        fails.add("resize-recovery", "sub-minimum capture did not render minimum-size notice")
+    if "q=quit)" not in rec_text or "Devices" not in rec_text:
+        fails.add("resize-recovery", "resize back to 80x24 did not restore full Devices UI")
 
 
 def check_cross_surface_parity(gui_dir, tui_dir, fails):
@@ -219,11 +272,11 @@ def check_cross_surface_parity(gui_dir, tui_dir, fails):
         sentence = None
         for line in tui_text.splitlines():
             if "unavailable" in line:
-                sentence = line.strip().lstrip("?").strip()
+                sentence = line.strip().lstrip("?◌").strip()
                 break
         if not sentence:
             continue
-        core = sentence.split("—")[0].strip()
+        core = sentence.split("—")[0].split("--")[0].strip()
         if len(core) < 8:
             continue
         gui_text = all_text(load(gp))
@@ -531,7 +584,7 @@ def check_driver_view(pdir, posture, fails):
             if not _check_driver_rows(rows, label, fails, require_full_parent=False):
                 pair_ok = False
         if os.path.exists(col_path) and os.path.exists(nc_path):
-            if _without_focused_row(open(col_path).read()) != _without_focused_row(open(nc_path).read()):
+            if open(col_path).read().splitlines() != open(nc_path).read().splitlines():
                 fails.add("color-independence",
                           f"{posture} Devices-driver@{tw}x{th}: text differs between coloured "
                           f"and NO_COLOR renders")
@@ -601,11 +654,15 @@ def main(root):
             check_legend_completeness(troot, tui_sizes, fails)
             check_quit_always_discoverable(troot, tui_sizes, fails)
             check_color_independence(troot, tui_sizes, fails)
-            if os.path.isdir(f"{pdir}/gui/1024x640"):
-                check_cross_surface_parity(f"{pdir}/gui/1024x640",
-                                           f"{troot}/120x32", fails)
-                check_devices_reach_both_surfaces(f"{pdir}/gui/1024x640",
-                                                  f"{troot}/120x32", fails)
+            check_tui_ascii_tier(troot, tui_sizes, fails)
+            check_tui_long_value_recovery(troot, tui_sizes, fails)
+            check_tui_resize_recovery(troot, fails)
+            for (gw, gh), (tw, th) in (((1024, 640), (120, 32)), ((800, 520), (80, 24))):
+                if os.path.isdir(f"{pdir}/gui/{gw}x{gh}") and os.path.isdir(f"{troot}/{tw}x{th}"):
+                    check_cross_surface_parity(f"{pdir}/gui/{gw}x{gh}",
+                                               f"{troot}/{tw}x{th}", fails)
+                    check_devices_reach_both_surfaces(f"{pdir}/gui/{gw}x{gh}",
+                                                      f"{troot}/{tw}x{th}", fails)
         check_driver_view(pdir, posture, fails)
 
     check_posture_actually_differs(root, fails)

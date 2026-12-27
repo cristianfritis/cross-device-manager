@@ -12,6 +12,7 @@
 
 #include "devmgr/app/application_facade.hpp"
 #include "devmgr/app/backend_status_vm.hpp"
+#include "devmgr/app/detail_document.hpp"
 #include "devmgr/app/ui_dispatcher.hpp"
 #include "devmgr/core/events.hpp"
 #include "devmgr/core/update_models.hpp"
@@ -58,6 +59,8 @@ class UpdatesVM {
     std::optional<std::string> unsupportedContent() const;
     std::string requestBanner() const;  // "" when none; DURABLE until dismiss (spec §9)
     void dismissRequest();
+    std::optional<std::string> selectedCandidateId() const;
+    DetailDocument detailDocument() const;
     std::vector<std::string> detailLines() const;  // selected candidate: facts + releases
     struct InstallArgs {
         std::string providerId, candidateId;

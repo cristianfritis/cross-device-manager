@@ -143,5 +143,16 @@ TEST(PaneLayout, AllThreeWideViewsCarryDetailTextAtEightyByTwentyFour) {
     EXPECT_TRUE(detailPaneContains(snapshots, "healthy", pane));
 }
 
+TEST(PaneLayout, DevicesLeftPaneWidthScalesResponsivelyWithoutStarvingDetail) {
+    EXPECT_EQ(views::devicesLeftPaneWidth(80), 44);
+    EXPECT_GE(views::devicesLeftPaneWidth(120), 44);
+    EXPECT_LE(views::devicesLeftPaneWidth(120), 54);
+    for (int cols = 80; cols <= 200; ++cols) {
+        const int left = views::devicesLeftPaneWidth(cols);
+        const int detail = cols - 2 - left;
+        EXPECT_GE(detail, 34) << "@" << cols;
+    }
+}
+
 }  // namespace
 }  // namespace devmgr::tui

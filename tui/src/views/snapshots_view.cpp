@@ -4,6 +4,7 @@
 #include <utility>  // std::move
 
 #include "tui/src/render_util.hpp"  // render::hsep, render::regionFrame
+#include "tui/src/views/detail_pane.hpp"
 #include "tui/src/views/legend.hpp"
 #include "tui/src/views/status_bar.hpp"
 #include "tui/src/views/tab_bar.hpp"
@@ -18,20 +19,19 @@ namespace {
 // rows it actually is.
 void appendBody(SnapshotsView& v, const Theme& theme, ftxui::Elements& top) {
     using namespace ftxui;
+    const int fullInterior = v.terminalWidth > 2 ? v.terminalWidth - 2 : 78;
     if (v.showPreview) {
-        // Modal body: the preview owns the pane while it is open, so the list
-        // underneath cannot be mistaken for something the confirmation applies to.
-        Elements lines;
-        lines.reserve(v.previewLines.size());
-        for (const auto& line : v.previewLines) lines.push_back(text(line));
-        top.push_back(render::regionFrame(vbox(std::move(lines)), theme) | flex);
+        top.push_back(
+            render::regionFrame(
+                renderWrappedLines(v.previewLines, {.interiorWidth = fullInterior}, theme), theme) |
+            flex);
         return;
     }
     top.push_back(hbox({
                       render::regionFrame(vbox({
                                               std::move(v.filterInput),
                                               render::hsep(theme),
-                                              std::move(v.list) | vscroll_indicator | yframe | flex,
+                                              render::scrollFrame(std::move(v.list), theme),
                                           }) | size(WIDTH, EQUAL, v.leftPaneWidth),
                                           theme),
                       render::regionFrame(std::move(v.detail), theme) | flex,
@@ -41,17 +41,16 @@ void appendBody(SnapshotsView& v, const Theme& theme, ftxui::Elements& top) {
     // (snapshot-ui spec): durable, not a transient status line — it carries
     // the safety id and the exact command back.
     if (v.guidanceLines.empty()) return;
-    Elements g;
-    g.reserve(v.guidanceLines.size());
-    for (const auto& line : v.guidanceLines) g.push_back(text(line));
-    top.push_back(render::regionFrame(vbox(std::move(g)), theme));
+    top.push_back(render::regionFrame(
+        renderWrappedLines(v.guidanceLines, {.interiorWidth = fullInterior}, theme), theme));
 }
 // `s=create…` and `h=history` carry shorter spellings because this is the
 // longest legend in the app: with the diagnostics key it wants 96 columns, and
 // the minimum supported terminal is 80.
-std::vector<LegendEntry> snapshotsLegend(bool diagnosable) {
-    std::vector<LegendEntry> keys{"/=filter", {"s=create…", "s=create"}, "r=restore",
-                                  "d=diff",   {"h=history", "h=hist"},   "x=delete"};
+std::vector<LegendEntry> snapshotsLegend(bool diagnosable, const Theme& theme) {
+    const std::string createFull = "s=create" + std::string(theme.ellipsis());
+    std::vector<LegendEntry> keys{"/=filter", {createFull, "s=create"}, "r=restore",
+                                  "d=diff",   {"h=history", "h=hist"},  "x=delete"};
     if (diagnosable) keys.emplace_back("i=diagnostics", "i=diag");
     keys.emplace_back("q=quit");
     return keys;
@@ -60,26 +59,17 @@ std::vector<LegendEntry> snapshotsLegend(bool diagnosable) {
 
 ftxui::Element renderSnapshotsView(SnapshotsView v, const Theme& theme) {
     using namespace ftxui;
-    // Structure and decorators are the prior in-closure composition unchanged.
-    // The diagnostics key is listed only while there is something to reveal
-    // (single legend, no dead shortcuts advertised) — the Updates view's rule.
     const bool diagnosable = !v.diagnosticLines.empty();
     Elements top = {
         renderTabBar(v.activeTab, theme),
-        text(fitLegend("Snapshots", snapshotsLegend(diagnosable), v.terminalWidth)) | bold,
+        text(fitLegend("Snapshots", snapshotsLegend(diagnosable, theme), v.terminalWidth,
+                       theme.ellipsis())) |
+            bold,
     };
-    // An empty banner is no banner: with no snapshots there are no counts to
-    // summarise, and the list's "(no snapshots)" placeholder is the single empty
-    // indicator (pass-2 bug B4). Skipping the row also returns it to the 80x24
-    // budget rather than spending it on a blank line.
     if (!v.banner.empty()) {
-        // The glyph precedes the sentence so a degraded daemon is recognizable
-        // with no colour at all (§10); the role is additive on top of it.
         std::string bannerLine = " ";
         if (v.bannerGlyph) bannerLine += std::string(render::glyph(*v.bannerGlyph, theme)) + " ";
-        bannerLine += v.banner + " ";
-        // elidedText, not text: a degraded banner carries a full sentence, which
-        // must elide visibly on a narrow terminal rather than clip mid-word.
+        bannerLine += render::formatChrome(v.banner, theme) + " ";
         Element banner = render::elidedText(bannerLine, theme);
         if (v.bannerRole) banner = banner | theme.decorate(*v.bannerRole);
         top.push_back(std::move(banner));

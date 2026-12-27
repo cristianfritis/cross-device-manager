@@ -32,8 +32,8 @@ bool fits(const std::string& candidate, int width) {
 
 }  // namespace
 
-std::string fitLegend(std::string_view viewName, const std::vector<LegendEntry>& entries,
-                      int width) {
+std::string fitLegend(std::string_view viewName, const std::vector<LegendEntry>& entries, int width,
+                      std::string_view ellipsis) {
     std::vector<std::string> full;
     std::vector<std::string> brief;
     full.reserve(entries.size());
@@ -57,7 +57,7 @@ std::string fitLegend(std::string_view viewName, const std::vector<LegendEntry>&
     while (kept.size() > 3) {
         kept.erase(kept.begin() + static_cast<std::ptrdiff_t>(kept.size() / 2));
         std::vector<std::string> shown = kept;
-        shown.insert(shown.end() - 2, "…");
+        shown.insert(shown.end() - 2, std::string(ellipsis));
         std::string candidate = join(viewName, shown, " ");
         if (fits(candidate, width)) return candidate;
     }
