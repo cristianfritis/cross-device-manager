@@ -24,19 +24,22 @@ systemctl daemon-reload
 systemctl reset-failed devmgrd.service 2>/dev/null || true
 SINCE=$(date '+%Y-%m-%d %H:%M:%S')
 
-echo "==> [1/5] systemd loaded the hardened unit"
+echo "==> [1/6] systemd loaded the hardened unit"
 show() { systemctl show devmgrd.service -p "$1" --value; }
 [ "$(show ProtectSystem)" = "strict" ] || { echo "ProtectSystem not strict"; exit 1; }
 [ "$(show ProtectHome)" = "yes" ] || { echo "ProtectHome not yes"; exit 1; }
 [ "$(show PrivateTmp)" = "yes" ] || { echo "PrivateTmp not yes"; exit 1; }
+[ "$(show ProtectKernelLogs)" = "no" ] || { echo "ProtectKernelLogs must be no for /dev/kmsg"; exit 1; }
 caps=$(show CapabilityBoundingSet)
 echo "CapabilityBoundingSet=$caps"
+echo "$caps" | grep -qi "cap_sys_module" || { echo "CAP_SYS_MODULE missing"; exit 1; }
+echo "$caps" | grep -qi "cap_syslog" || { echo "CAP_SYSLOG missing"; exit 1; }
 show RestrictAddressFamilies | grep -q AF_NETLINK || { echo "AF_NETLINK not allowed"; exit 1; }
 show ReadWritePaths | grep -q /etc/modprobe.d || { echo "modprobe.d not writable"; exit 1; }
 # Advisory: prints the exposure score, does not gate.
 systemd-analyze security devmgrd.service | tail -3 || true
 
-echo "==> [2/5] device disable/enable (sysfs writes)"
+echo "==> [2/6] device disable/enable (sysfs writes)"
 devmgr snapshot list >/dev/null   # bus activation starts the unit
 systemctl is-active --quiet devmgrd.service || { echo "unit not active"; exit 1; }
 call() { busctl call org.devmgr.Manager1 /org/devmgr/Manager1 org.devmgr.Manager1 "$@"; }
@@ -46,7 +49,7 @@ call SetDeviceEnabled sb "$USBDEV" true
 [ "$(cat "$USBDEV/authorized")" = "1" ] || { echo "re-enable did not reach sysfs"; exit 1; }
 echo "sysfs write surface OK"
 
-echo "==> [3/5] module load/unload (CAP_SYS_MODULE)"
+echo "==> [3/6] module load/unload (CAP_SYS_MODULE)"
 modprobe -r "$MODULE" 2>/dev/null || true
 call LoadModule s "$MODULE"
 lsmod | grep -qE "^${MODULE}\b" || { echo "$MODULE not loaded — CAP_SYS_MODULE or @module blocked"; exit 1; }
@@ -54,7 +57,7 @@ call UnloadModule s "$MODULE"
 lsmod | grep -qE "^${MODULE}\b" && { echo "$MODULE still loaded after unload"; exit 1; }
 echo "module ops OK"
 
-echo "==> [4/5] snapshot restore write-back (state dir + modprobe.d)"
+echo "==> [4/6] snapshot restore write-back (state dir + modprobe.d)"
 sid=$(devmgr snapshot create --label sandbox-smoke)
 [ -n "$sid" ] || { echo "create printed no id"; exit 1; }
 [ -s /var/lib/devmgrd/snapshots/HEAD ] || { echo "state dir not written under the sandbox"; exit 1; }
@@ -64,7 +67,12 @@ devmgr snapshot restore "$sid" >/dev/null
 devmgr snapshot delete "$sid"
 echo "restore OK (id $sid)"
 
-echo "==> [5/5] journal has no sandbox denial"
+echo "==> [5/6] ReadDeviceLogs (CAP_SYSLOG + /dev/kmsg) & doctor"
+call ReadDeviceLogs stbub "$USBDEV" 0 true 20 false >/dev/null
+devmgr doctor --json >/dev/null
+echo "kmsg & doctor OK"
+
+echo "==> [6/6] journal has no sandbox denial"
 DENIALS=$(journalctl -u devmgrd.service --since "$SINCE" --no-pager |
           grep -iE "operation not permitted|permission denied|read-only file system|seccomp|EPERM|EACCES" || true)
 if [ -n "$DENIALS" ]; then

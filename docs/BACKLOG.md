@@ -27,7 +27,7 @@
 | S05 | Driver, PCIe, IOMMU & Windows problem-code diagnostics | **Done** | Implemented pure core diagnostics (`core/diagnostics.hpp`), Linux sysfs PCIe/IOMMU/kmod readers with per-pass caching, Windows `CM_PROB_*` problem-code catalog & `DEVPKEY_PciDevice_*` link mapping, `DeviceDetailVM` Diagnostics section, JSON schema, and CLI `devices show` output. |
 | S06 | Device-correlated kernel logs (`/dev/kmsg`) | **Done** | Implemented pure `/dev/kmsg` parser & A.4 cursor accumulator (`core/kernel_log.hpp`), `pal::IKernelLog`, Linux `KmsgReader` with bounded sysfs child-node key-set walk, D-Bus ApiVersion 5 `ReadDeviceLogs` + B3 path validation + `org.devmgr.read-kernel-log` (`CAP_SYSLOG`), `ApplicationFacade` direct-then-daemon fallback, `DeviceLogVM` (5000-record client cap), CLI `devices log`, and on-demand GUI/TUI kernel log panes. |
 | S07 | Diagnostic & rescue CLI (works without GUI/daemon) | **Done** | Added `devmgr doctor [--json]` (system posture, capabilities, daemon reachability/degraded status, local device/PCIe/problem/unbound-driver summary, update provider availability) usable without GUI or daemon, alongside `devices list/show/log` and `snapshot ...`. |
-| S08 | Packaging, signing, compatibility & upgrade tests | **Partial** | DEB/RPM/tarball, checksums, minisign, SBOM exist; need upgrade/downgrade matrix, systemd + OpenRC verification, and explicit Windows artifact/support policy. |
+| S08 | Packaging, signing, compatibility & upgrade tests | **Done (automated contracts; VM/CI release gate ready)** | Added `scripts/verify-packaging-contracts.sh` wired into CTest (`packaging_contract_guard`), updated `test/vm/phase8-sandbox-smoke.sh` for S06 `CAP_SYSLOG`/`/dev/kmsg` & `devmgr doctor`, and documented v1.0 packaging/signing/upgrade & Windows Read-Only Preview policy in `docs/PLATFORM-SUPPORT.md`. |
 
 ### A — Key v1.0 differentiators (pick subset after S)
 
@@ -70,5 +70,5 @@
 5. ~~**S06 (`diag-kmsg`)**~~ — device-correlated `/dev/kmsg` logs + ApiVersion 5 `ReadDeviceLogs` + on-demand GUI/TUI/CLI surfaces
 6. ~~**S04**~~ — Canonical topology, dedup & hotplug hardening
 7. ~~**S07**~~ — Diagnostic/rescue CLI (`doctor`, capabilities, offline inventory parity)
-8. **S08** — Packaging, signing, compatibility & upgrade verification
+8. ~~**S08**~~ — Packaging, signing, compatibility & upgrade verification
 9. Selected **Tier A** differentiators (`A01`, `A02`, `A03`, `A08`, `A12`)

@@ -144,3 +144,9 @@ gtest_discover_tests(devmgr_tests)
 add_test(NAME native_property_key_guard
          COMMAND ${CMAKE_COMMAND} -DDEVMGR_SOURCE_DIR=${CMAKE_SOURCE_DIR}
                  -P ${CMAKE_SOURCE_DIR}/scripts/check-native-keys.cmake)
+
+if(DEVMGR_PLATFORM STREQUAL "linux")
+    add_test(NAME packaging_contract_guard
+             COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/verify-packaging-contracts.sh
+                     ${CMAKE_SOURCE_DIR})
+endif()
