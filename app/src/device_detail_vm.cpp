@@ -11,6 +11,7 @@
 #include "devmgr/core/device_detail_fields.hpp"
 #include "devmgr/core/device_grouping.hpp"
 #include "devmgr/core/device_presentation.hpp"
+#include "devmgr/core/diagnostics.hpp"
 
 namespace devmgr::app {
 namespace {
@@ -185,6 +186,91 @@ DetailSection buildDriverSection(const core::Device& d, const std::vector<core::
     return section;
 }
 
+struct DiagnosticsBuildResult {
+    DetailSection section;
+    std::vector<std::string> badges;
+};
+
+DiagnosticsBuildResult buildDiagnosticsSection(const core::Device& d,
+                                               const ApplicationFacade& facade) {
+    DiagnosticsBuildResult out{.section = DetailSection{.title = "Diagnostics", .rows = {}},
+                               .badges = {}};
+
+    if (d.problem.has_value()) {
+        out.badges.push_back("Code " + std::to_string(d.problem->code));
+        out.section.rows.push_back(
+            makeKvRow("Problem", d.problem->summary, false, DetailRowKind::Warning));
+        if (!d.problem->guidance.empty()) {
+            out.section.rows.push_back(makeKvRow("Guidance", d.problem->guidance));
+        }
+    }
+
+    if (d.pcieLink.has_value()) {
+        const auto judgment = core::judgePcieLink(*d.pcieLink);
+        out.section.rows.push_back(
+            makeKvRow("PCIe link", judgment.linkSummary, /*monospace=*/true));
+        const bool degraded = judgment.verdict == core::PcieLinkVerdict::Degraded;
+        if (degraded) out.badges.emplace_back("PCIe degraded");
+        out.section.rows.push_back(
+            makeKvRow("PCIe status", judgment.statusLabel, false,
+                      degraded ? DetailRowKind::Warning : DetailRowKind::KeyValue));
+        if (judgment.speedNote.has_value()) {
+            out.section.rows.push_back(makeKvRow("PCIe note", *judgment.speedNote));
+        }
+    }
+
+    if (d.iommuGroup.has_value()) {
+        const auto all = facade.devices();
+        if (const auto summary = core::summarizeIommuGroup(d, all)) {
+            out.section.rows.push_back(
+                makeKvRow("IOMMU group",
+                          "Group " + std::to_string(summary->groupId) + " (" +
+                              std::to_string(summary->totalMemberCount) +
+                              (summary->totalMemberCount == 1 ? " device)" : " devices)"),
+                          /*monospace=*/true));
+            if (!summary->peerNames.empty() || summary->unlistedCount > 0) {
+                std::string peers;
+                for (const auto& peer : summary->peerNames) {
+                    if (!peers.empty()) peers += ", ";
+                    peers += peer;
+                }
+                if (summary->unlistedCount > 0) {
+                    if (!peers.empty()) peers += " ";
+                    peers += "(+" + std::to_string(summary->unlistedCount) +
+                             (summary->unlistedCount == 1 ? " device not listed)"
+                                                          : " devices not listed)");
+                }
+                out.section.rows.push_back(makeKvRow("IOMMU peers", std::move(peers)));
+            }
+        }
+    }
+
+    // Disabled state is known only when the privileged daemon answered cleanly
+    // (or the device itself is already marked Disabled from sysfs/overlay).
+    // When daemon is unavailable/unsupported, DisabledLookupState::Unknown
+    // ensures we never emit false unbound-driver warnings.
+    core::DisabledLookupState disabledState = core::DisabledLookupState::Unknown;
+    if (d.status == core::DeviceStatus::Disabled) {
+        disabledState = core::DisabledLookupState::Disabled;
+    } else if (facade.capabilities().privilegedChannel &&
+               !facade.daemonAvailability().has_value()) {
+        disabledState = core::DisabledLookupState::NotDisabled;
+    }
+
+    const auto badge = core::judgeDriverBadge(d, disabledState);
+    if (badge == core::DriverDiagnosticBadge::NotBoundModuleAvailable && d.aliasModules) {
+        out.badges.emplace_back("Driver unbound");
+        out.section.rows.push_back(makeKvRow(
+            "Driver check", "Module available but not bound: " + joinDeps(*d.aliasModules), false,
+            DetailRowKind::Warning));
+    } else if (badge == core::DriverDiagnosticBadge::NoDriverInKernel) {
+        out.section.rows.push_back(
+            makeKvRow("Driver check", "No matching kernel driver found in local module database"));
+    }
+
+    return out;
+}
+
 void appendLegacySection(std::vector<std::string>& out, const DetailSection& section) {
     if (section.title == "Driver") {
         out.emplace_back("— Driver —");
@@ -233,6 +319,10 @@ DetailDocument DeviceDetailVM::detailDocument(const std::optional<core::DeviceId
     }
     if (auto drivers = buildDriverSection(d, facade_.driverInfo(d.id)); !drivers.rows.empty()) {
         doc.sections.push_back(std::move(drivers));
+    }
+    if (auto diag = buildDiagnosticsSection(d, facade_); !diag.section.rows.empty()) {
+        for (auto& b : diag.badges) doc.headerBadges.push_back(std::move(b));
+        doc.sections.push_back(std::move(diag.section));
     }
     if (!propSections.advanced.rows.empty()) {
         doc.sections.push_back(std::move(propSections.advanced));

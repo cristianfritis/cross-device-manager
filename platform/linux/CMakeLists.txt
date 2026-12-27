@@ -5,6 +5,7 @@ pkg_check_modules(KMOD REQUIRED IMPORTED_TARGET libkmod)   # -> PkgConfig::KMOD
 add_library(devmgr_pal_linux STATIC
     src/udev_device_enumerator.cpp
     src/udev_device_mapper.cpp
+    src/linux_hardware_diagnostics.cpp
     src/sysfs_device_controller.cpp
     src/linux_criticality_prober.cpp
     src/udev_hotplug_monitor.cpp

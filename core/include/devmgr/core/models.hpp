@@ -18,6 +18,35 @@ inline bool operator==(const DeviceId& a, const DeviceId& b) {
 enum class DeviceStatus { Active, Disabled, Transitioning, Error, Unknown };
 enum class BusType { Pci, Usb, Platform, Virtio, Other };
 enum class DriverKind { KernelModule, Firmware, Package, Builtin };
+enum class PciePowerState { Unknown, D0, D3Hot, D3Cold };
+
+struct PcieLink {
+    int currentWidth = 0;
+    int maxWidth = 0;
+    // Link speeds in units of 0.1 GT/s (e.g. 25 = 2.5 GT/s, 80 = 8.0 GT/s, 160 = 16.0 GT/s).
+    int currentSpeedTenthsGt = 0;
+    int maxSpeedTenthsGt = 0;
+    std::optional<int> upstreamMaxWidth;
+    std::optional<int> upstreamMaxSpeedTenthsGt;
+    PciePowerState powerState = PciePowerState::Unknown;
+
+    friend bool operator==(const PcieLink&, const PcieLink&) = default;
+};
+
+struct IommuGroupRef {
+    int groupId = -1;
+    int memberCount = 0;
+
+    friend bool operator==(const IommuGroupRef&, const IommuGroupRef&) = default;
+};
+
+struct ProblemDiagnostic {
+    std::uint32_t code = 0;
+    std::string summary;
+    std::string guidance;
+
+    friend bool operator==(const ProblemDiagnostic&, const ProblemDiagnostic&) = default;
+};
 
 const char* to_string(DeviceStatus status);
 const char* to_string(BusType bus);
@@ -51,6 +80,14 @@ struct Device {
     std::optional<std::string> boundDriver;
     std::map<std::string, std::string> properties;
     std::optional<std::string> errorNote;
+    // Read-only hardware diagnostics (diag-hardware / S05): raw facts filled by
+    // the platform enumerator and judged purely in core/diagnostics.hpp.
+    std::optional<PcieLink> pcieLink;
+    std::optional<IommuGroupRef> iommuGroup;
+    // Matching kernel modules for hardwareId when no driver is bound; nullopt
+    // means "not looked up" (driver bound, no modalias, or unsupported platform).
+    std::optional<std::vector<std::string>> aliasModules;
+    std::optional<ProblemDiagnostic> problem;
 
     friend bool operator==(const Device&, const Device&) = default;
 };

@@ -11,6 +11,7 @@ add_executable(devmgr_tests
     unit/test_device_presentation.cpp
     unit/test_device_grouping.cpp
     unit/test_device_detail_fields.cpp
+    unit/test_diagnostics.cpp
     unit/test_backend_wording.cpp
     unit/test_backend_parity.cpp
     unit/test_backend_status_vm.cpp
@@ -78,6 +79,7 @@ if(DEVMGR_PLATFORM STREQUAL "linux")
     # Linux-only concrete PAL units (controller/prober) — these DO link the PAL lib.
     target_sources(devmgr_tests PRIVATE
         unit/test_udev_field_mapping.cpp
+        unit/test_linux_hardware_diagnostics.cpp
         unit/test_sysfs_device_controller.cpp
         unit/test_linux_criticality_prober.cpp
         unit/test_request_processor.cpp

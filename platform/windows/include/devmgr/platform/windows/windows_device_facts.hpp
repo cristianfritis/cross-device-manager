@@ -51,6 +51,16 @@ struct DevnodeFacts {
     std::uint32_t status = 0;
     std::uint32_t problem = 0;
     bool statusRead = false;
+
+    // Optional PCIe link facts populated from DEVPKEY_PciDevice_* when present
+    // (0 = absent/unreported). Speeds are PCIe gen codes (1=2.5, 2=5.0, 3=8.0,
+    // 4=16.0, 5=32.0, 6=64.0 GT/s) or tenths of GT/s mapped by the mapper.
+    std::uint32_t pcieCurrentWidth = 0;
+    std::uint32_t pcieMaxWidth = 0;
+    std::uint32_t pcieCurrentSpeedGen = 0;
+    std::uint32_t pcieMaxSpeedGen = 0;
+    std::uint32_t parentPcieMaxWidth = 0;
+    std::uint32_t parentPcieMaxSpeedGen = 0;
 };
 
 }  // namespace devmgr::platform_windows

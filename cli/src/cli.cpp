@@ -15,6 +15,7 @@
 #include "devmgr/core/device_grouping.hpp"
 #include "devmgr/core/device_json.hpp"
 #include "devmgr/core/device_presentation.hpp"
+#include "devmgr/core/diagnostics.hpp"
 #include "devmgr/core/models.hpp"
 #include "devmgr/core/snapshot_history.hpp"
 #include "devmgr/core/snapshot_json.hpp"
@@ -547,7 +548,8 @@ int doDevicesList(pal::IDeviceEnumerator& enumerator, const std::vector<std::str
 // vocabulary supplies the rows that come from the property map, under the same
 // labels and in the same order the GUI and TUI use (task 5a.5) — the CLI
 // authors none of them and reads no raw platform key.
-void writeDeviceDetail(std::ostream& out, const core::Device& d) {
+void writeDeviceDetail(std::ostream& out, const core::Device& d,
+                       std::span<const core::Device> allDevices) {
     out << "Name:     " << core::displayDeviceName(d) << "\n";
     out << "Id:       " << d.id.value << "\n";
     out << "Bus:      " << core::displayBus(d.bus) << "\n";
@@ -570,6 +572,43 @@ void writeDeviceDetail(std::ostream& out, const core::Device& d) {
     if (!published(core::DetailField::HardwareIds)) row("Hardware ID: ", d.hardwareId);
     if (d.parent.has_value()) out << "Parent:   " << d.parent->value << "\n";
     for (const auto& field : fields) out << field.label << ": " << field.value << "\n";
+
+    // Read-only hardware diagnostics (S05 / diag-hardware), omitted cleanly when absent.
+    if (d.problem.has_value()) {
+        out << "Problem:  " << d.problem->summary << "\n";
+        if (!d.problem->guidance.empty()) out << "Guidance: " << d.problem->guidance << "\n";
+    }
+    if (d.pcieLink.has_value()) {
+        const auto j = core::judgePcieLink(*d.pcieLink);
+        out << "PCIe link:   " << j.linkSummary << "\n";
+        out << "PCIe status: " << j.statusLabel << "\n";
+        if (j.speedNote.has_value()) out << "PCIe note:   " << *j.speedNote << "\n";
+    }
+    if (const auto iommu = core::summarizeIommuGroup(d, allDevices)) {
+        out << "IOMMU group: Group " << iommu->groupId << " (" << iommu->totalMemberCount
+            << (iommu->totalMemberCount == 1 ? " device)\n" : " devices)\n");
+        if (!iommu->peerNames.empty() || iommu->unlistedCount > 0) {
+            out << "IOMMU peers: ";
+            for (std::size_t i = 0; i < iommu->peerNames.size(); ++i) {
+                if (i > 0) out << ", ";
+                out << iommu->peerNames[i];
+            }
+            if (iommu->unlistedCount > 0) {
+                if (!iommu->peerNames.empty()) out << " ";
+                out << "(+" << iommu->unlistedCount
+                    << (iommu->unlistedCount == 1 ? " device not listed)" : " devices not listed)");
+            }
+            out << "\n";
+        }
+    }
+    if ((!d.boundDriver || d.boundDriver->empty()) && d.aliasModules && !d.aliasModules->empty()) {
+        out << "Candidate modules: ";
+        for (std::size_t i = 0; i < d.aliasModules->size(); ++i) {
+            if (i > 0) out << ", ";
+            out << (*d.aliasModules)[i];
+        }
+        out << "\n";
+    }
 }
 
 int doDevicesShow(pal::IDeviceEnumerator& enumerator, const std::vector<std::string>& rest,
@@ -602,7 +641,7 @@ int doDevicesShow(pal::IDeviceEnumerator& enumerator, const std::vector<std::str
         out << core::deviceToJson(*match) << "\n";
         return kOk;
     }
-    writeDeviceDetail(out, *match);
+    writeDeviceDetail(out, *match, *devices);
     return kOk;
 }
 

@@ -4,6 +4,7 @@
 
 #include "devmgr/core/device_detail_fields.hpp"
 #include "devmgr/core/device_presentation.hpp"
+#include "devmgr/core/diagnostics.hpp"
 
 namespace devmgr::core {
 namespace {
@@ -40,6 +41,43 @@ nlohmann::ordered_json toObject(const Device& device) {
     for (const auto& field : detailFields(device))
         details.push_back(nlohmann::ordered_json{{"label", field.label}, {"value", field.value}});
     if (!details.empty()) obj["details"] = std::move(details);
+
+    // Optional read-only hardware diagnostics (S05 / diag-hardware). Omitted
+    // cleanly when absent so non-PCI / simple devices keep byte-identical JSON.
+    nlohmann::ordered_json diag;
+    if (device.problem.has_value()) {
+        diag["problem"] = nlohmann::ordered_json{{"code", device.problem->code},
+                                                 {"summary", device.problem->summary},
+                                                 {"guidance", device.problem->guidance}};
+    }
+    if (device.pcieLink.has_value()) {
+        const auto judgment = judgePcieLink(*device.pcieLink);
+        nlohmann::ordered_json pcie;
+        pcie["currentWidth"] = device.pcieLink->currentWidth;
+        pcie["maxWidth"] = device.pcieLink->maxWidth;
+        pcie["currentSpeedTenthsGt"] = device.pcieLink->currentSpeedTenthsGt;
+        pcie["maxSpeedTenthsGt"] = device.pcieLink->maxSpeedTenthsGt;
+        if (device.pcieLink->upstreamMaxWidth) {
+            pcie["upstreamMaxWidth"] = *device.pcieLink->upstreamMaxWidth;
+        }
+        if (device.pcieLink->upstreamMaxSpeedTenthsGt) {
+            pcie["upstreamMaxSpeedTenthsGt"] = *device.pcieLink->upstreamMaxSpeedTenthsGt;
+        }
+        pcie["powerState"] = displayPciePowerState(device.pcieLink->powerState);
+        pcie["status"] = judgment.statusLabel;
+        pcie["summary"] = judgment.linkSummary;
+        if (judgment.speedNote) pcie["speedNote"] = *judgment.speedNote;
+        diag["pcieLink"] = std::move(pcie);
+    }
+    if (device.iommuGroup.has_value()) {
+        diag["iommuGroup"] =
+            nlohmann::ordered_json{{"groupId", device.iommuGroup->groupId},
+                                   {"memberCount", device.iommuGroup->memberCount}};
+    }
+    if (device.aliasModules.has_value()) {
+        diag["aliasModules"] = *device.aliasModules;
+    }
+    if (!diag.empty()) obj["diagnostics"] = std::move(diag);
     return obj;
 }
 

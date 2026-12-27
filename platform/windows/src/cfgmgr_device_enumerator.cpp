@@ -102,6 +102,16 @@ std::string dateProperty(DEVINST devInst, const DEVPROPKEY& key) {
     return std::string(buf.data());
 }
 
+// A DEVPROP_TYPE_UINT32 value, or 0 when absent/wrong type.
+std::uint32_t uint32Property(DEVINST devInst, const DEVPROPKEY& key) {
+    DEVPROPTYPE type = DEVPROP_TYPE_EMPTY;
+    const std::vector<std::byte> raw = queryProperty(devInst, key, type);
+    if (type != DEVPROP_TYPE_UINT32 || raw.size() < sizeof(std::uint32_t)) return 0;
+    std::uint32_t value = 0;
+    std::memcpy(&value, raw.data(), sizeof value);
+    return value;
+}
+
 // THE MAPPING TABLE. Native property key on the left, neutral fact on the
 // right, and nothing else in this backend names a key. What each fact then
 // means for the shared model — which becomes the display name, which becomes
@@ -129,6 +139,18 @@ DevnodeFacts factsFor(DEVINST devInst, std::string instanceId) {
         facts.problem = static_cast<std::uint32_t>(problem);
         facts.statusRead = true;
     }
+#ifdef DEVPKEY_PciDevice_CurrentLinkWidth
+    facts.pcieCurrentWidth = uint32Property(devInst, DEVPKEY_PciDevice_CurrentLinkWidth);
+    facts.pcieMaxWidth = uint32Property(devInst, DEVPKEY_PciDevice_MaxLinkWidth);
+    facts.pcieCurrentSpeedGen = uint32Property(devInst, DEVPKEY_PciDevice_CurrentLinkSpeed);
+    facts.pcieMaxSpeedGen = uint32Property(devInst, DEVPKEY_PciDevice_MaxLinkSpeed);
+    DEVINST parentInst = 0;
+    if ((facts.pcieCurrentWidth > 0U || facts.pcieMaxWidth > 0U) &&
+        ::CM_Get_Parent(&parentInst, devInst, 0) == CR_SUCCESS) {
+        facts.parentPcieMaxWidth = uint32Property(parentInst, DEVPKEY_PciDevice_MaxLinkWidth);
+        facts.parentPcieMaxSpeedGen = uint32Property(parentInst, DEVPKEY_PciDevice_MaxLinkSpeed);
+    }
+#endif
     return facts;
 }
 

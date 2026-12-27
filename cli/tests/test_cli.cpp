@@ -1052,3 +1052,44 @@ TEST(CliList, EmptyInventoryNoMatchAndEnumerationFailureBehavior) {
         EXPECT_EQ(r.err, "devmgr: cannot read devices: udev broken\n");
     }
 }
+
+TEST(CliShowDiagnostics, PrintsPcieIommuProblemAndJsonDiagnostics) {
+    Inventory f;
+    devmgr::core::Device gpu;
+    gpu.id = devmgr::core::DeviceId{"pci-gpu"};
+    gpu.bus = devmgr::core::BusType::Pci;
+    gpu.name = "AMD Radeon GPU";
+    gpu.status = devmgr::core::DeviceStatus::Error;
+    gpu.pcieLink = devmgr::core::PcieLink{.currentWidth = 8,
+                                          .maxWidth = 16,
+                                          .currentSpeedTenthsGt = 80,
+                                          .maxSpeedTenthsGt = 160,
+                                          .upstreamMaxWidth = 16,
+                                          .upstreamMaxSpeedTenthsGt = 160,
+                                          .powerState = devmgr::core::PciePowerState::D0};
+    gpu.iommuGroup = devmgr::core::IommuGroupRef{.groupId = 7, .memberCount = 2};
+    gpu.problem = devmgr::core::ProblemDiagnostic{
+        .code = 43, .summary = "Code 43: Device stopped", .guidance = "Check hardware health."};
+
+    devmgr::core::Device audio;
+    audio.id = devmgr::core::DeviceId{"pci-aud"};
+    audio.bus = devmgr::core::BusType::Pci;
+    audio.name = "HDMI Audio";
+    audio.iommuGroup = devmgr::core::IommuGroupRef{.groupId = 7, .memberCount = 2};
+
+    f.enumerator.devices = {gpu, audio};
+
+    const auto human = f.invoke({"devices", "show", "pci-gpu"});
+    EXPECT_EQ(human.code, cli::kOk);
+    EXPECT_NE(human.out.find("Problem:  Code 43: Device stopped"), std::string::npos) << human.out;
+    EXPECT_NE(human.out.find("PCIe status: Degraded"), std::string::npos) << human.out;
+    EXPECT_NE(human.out.find("IOMMU group: Group 7 (2 devices)"), std::string::npos) << human.out;
+    EXPECT_NE(human.out.find("IOMMU peers: HDMI Audio"), std::string::npos) << human.out;
+
+    const auto j = f.invoke({"devices", "show", "pci-gpu", "--json"});
+    EXPECT_EQ(j.code, cli::kOk);
+    const auto parsed = nlohmann::json::parse(j.out);
+    ASSERT_TRUE(parsed.contains("diagnostics"));
+    EXPECT_EQ(parsed["diagnostics"]["problem"]["code"], 43);
+    EXPECT_EQ(parsed["diagnostics"]["iommuGroup"]["groupId"], 7);
+}

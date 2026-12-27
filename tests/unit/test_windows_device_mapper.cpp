@@ -293,4 +293,34 @@ TEST(WindowsDeviceMapperTest, AbsentParentAndRemovalMappingLeaveParentUnset) {
     EXPECT_EQ(removed.status, DeviceStatus::Unknown);
 }
 
+TEST(WindowsDeviceMapperTest, MapsWindowsProblemCodeAndPcieLinkDiagnostics) {
+    auto facts = mouseFixture();
+    facts.instanceId = R"(PCI\VEN_1002&DEV_73FF&SUBSYS_00011002&REV_C1\6&1234&0&0008)";
+    facts.status = kHasProblem;
+    facts.problem = 43;  // CM_PROB_FAILED_POST_START
+    facts.pcieCurrentWidth = 8;
+    facts.pcieMaxWidth = 16;
+    facts.pcieCurrentSpeedGen = 3;  // 8.0 GT/s
+    facts.pcieMaxSpeedGen = 4;      // 16.0 GT/s
+    facts.parentPcieMaxWidth = 16;
+    facts.parentPcieMaxSpeedGen = 4;
+
+    const auto device = mapDevice(facts);
+    EXPECT_EQ(device.status, DeviceStatus::Error);
+    ASSERT_TRUE(device.problem.has_value());
+    EXPECT_EQ(device.problem->code, 43U);
+    EXPECT_NE(device.problem->summary.find("Code 43:"), std::string::npos);
+    EXPECT_FALSE(device.problem->guidance.empty());
+    ASSERT_TRUE(device.errorNote.has_value());
+    EXPECT_EQ(*device.errorNote, device.problem->summary);
+
+    ASSERT_TRUE(device.pcieLink.has_value());
+    EXPECT_EQ(device.pcieLink->currentWidth, 8);
+    EXPECT_EQ(device.pcieLink->maxWidth, 16);
+    EXPECT_EQ(device.pcieLink->currentSpeedTenthsGt, 80);
+    EXPECT_EQ(device.pcieLink->maxSpeedTenthsGt, 160);
+    EXPECT_EQ(device.pcieLink->upstreamMaxWidth, 16);
+    EXPECT_EQ(device.pcieLink->upstreamMaxSpeedTenthsGt, 160);
+}
+
 }  // namespace

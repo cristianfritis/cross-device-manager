@@ -16,6 +16,7 @@ add_library(devmgr_core
     src/device_grouping.cpp
     src/device_detail_fields.cpp
     src/device_json.cpp
+    src/diagnostics.cpp
     src/backend_wording.cpp
     src/criticality.cpp
     src/snapshot_models.cpp

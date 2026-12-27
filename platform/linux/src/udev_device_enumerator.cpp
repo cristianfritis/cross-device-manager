@@ -1,12 +1,15 @@
 #include "devmgr/platform/linux/udev_device_enumerator.hpp"
 
+#include <libkmod.h>
 #include <libudev.h>
 
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "devmgr/platform/linux/linux_hardware_diagnostics.hpp"
 #include "devmgr/platform/linux/udev_field_mapping.hpp"
 #include "udev_device_mapper.hpp"
 
@@ -22,9 +25,13 @@ struct UdevEnumDeleter {
 struct UdevDevDeleter {
     void operator()(udev_device* p) const noexcept { udev_device_unref(p); }
 };
+struct KmodCtxDeleter {
+    void operator()(kmod_ctx* p) const noexcept { kmod_unref(p); }
+};
 using UdevCtx = std::unique_ptr<udev, UdevCtxDeleter>;
 using UdevEnum = std::unique_ptr<udev_enumerate, UdevEnumDeleter>;
 using UdevDev = std::unique_ptr<udev_device, UdevDevDeleter>;
+using KmodCtx = std::unique_ptr<kmod_ctx, KmodCtxDeleter>;
 // NOTE: udev_device_get_parent() returns a BORROWED pointer (freed with the
 // child). Never wrap it in UdevDev and never unref it.
 
@@ -44,6 +51,10 @@ core::Result<std::vector<core::Device>> UdevDeviceEnumerator::enumerate() {
         return core::makeError(core::Error::Code::Io, "udev_enumerate_scan_devices failed");
     }
 
+    // One libkmod context + per-pass PCIe/IOMMU caches for the entire scan.
+    KmodCtx kmod{kmod_new(nullptr, nullptr)};
+    HardwareDiagPassCache diagCache;
+
     std::vector<core::Device> out;
     udev_list_entry* entry = nullptr;
     udev_list_entry_foreach(entry, udev_enumerate_get_list_entry(en.get())) {
@@ -60,7 +71,16 @@ core::Result<std::vector<core::Device>> UdevDeviceEnumerator::enumerate() {
             out.push_back(std::move(bad));
             continue;
         }
-        out.push_back(mapDevice(dev.get()));
+        core::Device mapped = mapDevice(dev.get());
+        const std::filesystem::path devPath(mapped.nativeId);
+        if (mapped.bus == core::BusType::Pci) {
+            mapped.pcieLink = readSysfsPcieLink(devPath, diagCache);
+            mapped.iommuGroup = readSysfsIommuGroup(devPath, diagCache);
+        }
+        if ((!mapped.boundDriver || mapped.boundDriver->empty()) && !mapped.hardwareId.empty()) {
+            mapped.aliasModules = lookupKmodAliases(kmod.get(), mapped.hardwareId);
+        }
+        out.push_back(std::move(mapped));
     }
     return out;
 }

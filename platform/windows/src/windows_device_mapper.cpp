@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "devmgr/core/device_detail_fields.hpp"
+#include "devmgr/core/diagnostics.hpp"
 
 namespace devmgr::platform_windows {
 namespace {
@@ -52,6 +53,25 @@ std::string joinHardwareIds(const std::vector<std::string>& ids) {
         out += id;
     }
     return out;
+}
+
+int pcieGenToTenthsGt(std::uint32_t gen) {
+    switch (gen) {
+        case 1:
+            return 25;
+        case 2:
+            return 50;
+        case 3:
+            return 80;
+        case 4:
+            return 160;
+        case 5:
+            return 320;
+        case 6:
+            return 640;
+        default:
+            return 0;
+    }
 }
 
 core::DeviceStatus statusFor(const DevnodeFacts& facts) {
@@ -107,6 +127,30 @@ core::Device mapDevice(const DevnodeFacts& facts) {
     // a driver database is keyed by — the same role MODALIAS plays on Linux.
     if (!facts.hardwareIds.empty()) device.hardwareId = facts.hardwareIds.front();
     device.status = statusFor(facts);
+    if (facts.statusRead && (facts.status & kDnHasProblem) != 0U && facts.problem != 0U) {
+        device.problem = core::describeWindowsProblemCode(facts.problem);
+        if (device.status == core::DeviceStatus::Error && device.problem) {
+            device.errorNote = device.problem->summary;
+        }
+    }
+    if (facts.pcieCurrentWidth > 0U || facts.pcieMaxWidth > 0U || facts.pcieCurrentSpeedGen > 0U ||
+        facts.pcieMaxSpeedGen > 0U) {
+        core::PcieLink link;
+        link.currentWidth = static_cast<int>(facts.pcieCurrentWidth);
+        link.maxWidth = static_cast<int>(facts.pcieMaxWidth);
+        link.currentSpeedTenthsGt = pcieGenToTenthsGt(facts.pcieCurrentSpeedGen);
+        link.maxSpeedTenthsGt = pcieGenToTenthsGt(facts.pcieMaxSpeedGen);
+        if (facts.parentPcieMaxWidth > 0U) {
+            link.upstreamMaxWidth = static_cast<int>(facts.parentPcieMaxWidth);
+        }
+        if (const int upSpeed = pcieGenToTenthsGt(facts.parentPcieMaxSpeedGen); upSpeed > 0) {
+            link.upstreamMaxSpeedTenthsGt = upSpeed;
+        }
+        link.powerState = device.status == core::DeviceStatus::Active
+                              ? core::PciePowerState::D0
+                              : core::PciePowerState::Unknown;
+        device.pcieLink = link;
+    }
 
     const std::string driver = !facts.service.empty() ? facts.service : facts.driverKey;
     if (!driver.empty()) device.boundDriver = driver;

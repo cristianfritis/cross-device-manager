@@ -24,7 +24,7 @@
 | S02 | Crash-safe snapshot restore on interruption (B20) | **Done** | Committed in `42dd0d4`: commit-point order (`capture -> safety snapshot -> stale tmp cleanup -> modprobe writeback -> re-enable -> state.json replaceAll -> re-apply`), idempotent rerun, M1 recency-based safety retention, startup `.tmp` cleanup. |
 | S03 | Post-action real-state verification & critical device guards | **Done** | Bounded post-write sysfs read-back verification for `authorized` and driver bind/unbind/probe (disconnect vs convergence mismatch), mounted block filesystem protection, headless sole-NIC guard, fail-closed incomplete criticality evidence, `slaves/` cycle guard, and post-auth guard re-check under `applyMutex_`. |
 | S04 | Reliable topology, functional deduplication & hotplug | **Pending** | Canonical sysfs topology/parent/interface dedup without breaking persisted `state.json` / snapshot device identities; hotplug burst stability. |
-| S05 | Driver, PCIe, IOMMU & Windows problem-code diagnostics | **Designed (`diag-hardware`)** | PCIe effective link speed/width vs slot capability, IOMMU group, driver-available/unbound badges, and native Windows `CM_Get_DevNode_Status` problem codes (`docs/designs/read-only-hardware-diagnostics.md`). |
+| S05 | Driver, PCIe, IOMMU & Windows problem-code diagnostics | **Done** | Implemented pure core diagnostics (`core/diagnostics.hpp`), Linux sysfs PCIe/IOMMU/kmod readers with per-pass caching, Windows `CM_PROB_*` problem-code catalog & `DEVPKEY_PciDevice_*` link mapping, `DeviceDetailVM` Diagnostics section, JSON schema, and CLI `devices show` output. |
 | S06 | Device-correlated kernel logs (`/dev/kmsg`) | **Designed (`diag-kmsg`)** | Per-device `/dev/kmsg` snapshot + refresh, exact device identity correlation, `CAP_SYSLOG` via `devmgrd` when restricted, cursor/loss visibility. |
 | S07 | Diagnostic & rescue CLI (works without GUI/daemon) | **Partial** | `devmgr devices list/show` and `devmgr snapshot ...` exist; add `doctor`/capabilities/backend status and read-only diagnostics usable without GUI or daemon. |
 | S08 | Packaging, signing, compatibility & upgrade tests | **Partial** | DEB/RPM/tarball, checksums, minisign, SBOM exist; need upgrade/downgrade matrix, systemd + OpenRC verification, and explicit Windows artifact/support policy. |
@@ -65,8 +65,8 @@
 
 1. ~~**S01** — Close and verify `gui-tui-native-polish`~~ (committed in `6ff079e`)
 2. ~~**S02** — Crash-safe snapshot restore (`B20`, recovery slice 2)~~ (committed in `42dd0d4`)
-3. ~~**S03** — Post-write real-state verification & critical device guards~~
-4. **S05 (`diag-hardware`) + Windows problem codes** — already designed in `docs/designs/read-only-hardware-diagnostics.md`
+3. ~~**S03** — Post-write real-state verification & critical device guards~~ (committed in `8944095`)
+4. ~~**S05 (`diag-hardware`) + Windows problem codes**~~ — read-only PCIe/IOMMU/driver/CM_PROB diagnostics
 5. **S06 (`diag-kmsg`)** — already designed in `docs/designs/read-only-hardware-diagnostics.md`
 6. **S04** — Canonical topology, dedup & hotplug hardening
 7. **S07** — Diagnostic/rescue CLI (`doctor`, capabilities, offline inventory parity)
