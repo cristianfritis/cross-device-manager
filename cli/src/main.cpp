@@ -87,10 +87,14 @@ int main(int argc, char** argv) {
         // unknown-verb and usage paths reach no transport at all (tasks 6.1,
         // 6.2). The connection happens on the path of a verb that needs one, and
         // nowhere else.
-        const devmgr::cli::Context context{.channel = (*backends)->backends().privileged,
-                                           .enumerator = (*backends)->backends().enumerator,
-                                           .capabilities = (*backends)->capabilities(),
-                                           .kernelLog = (*backends)->backends().kernelLog};
+        const devmgr::cli::Context context{
+            .channel = (*backends)->backends().privileged,
+            .enumerator = (*backends)->backends().enumerator,
+            .capabilities = (*backends)->capabilities(),
+            .kernelLog = (*backends)->backends().kernelLog,
+            .drivers = (*backends)->backends().drivers,
+            .systemInfo = (*backends)->backends().systemInfo,
+            .updateProviders = (*backends)->backends().updateProviders};
         return devmgr::cli::run(context, args, std::cout, std::cerr);
     } catch (const std::exception& e) {
         // Belt-and-suspenders: every channel verb already catches sdbus errors

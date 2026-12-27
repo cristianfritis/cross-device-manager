@@ -12,6 +12,8 @@
 #include <ostream>
 #include <string_view>
 
+#include <nlohmann/json.hpp>
+
 #include "devmgr/core/backend_wording.hpp"
 #include "devmgr/core/device_detail_fields.hpp"
 #include "devmgr/core/device_grouping.hpp"
@@ -24,6 +26,7 @@
 #include "devmgr/core/snapshot_json.hpp"
 #include "devmgr/core/snapshot_models.hpp"
 #include "devmgr/core/snapshot_presentation.hpp"
+#include "devmgr/core/version.hpp"
 #include "devmgr/pal/refusing_backends.hpp"
 
 namespace devmgr::cli {
@@ -44,11 +47,9 @@ bool isDaemonUnavailableError(const core::Error& e) {
 constexpr const char* kInventoryUsageText =
     "\n"
     "       devmgr devices <command>            (reads the system directly; no helper needed)\n"
-    "  list [--filter <text>] [--view bus|driver] [--json]\n"
-    "                             list present devices (flat by default; --view groups by bus or "
-    "driver;\n"
-    "                             --json emits a flat array or, with --view, "
-    "[{\"group\",\"devices\"}])\n"
+    "  list [--filter <text>] [--view bus|type|connection|driver] [--json]\n"
+    "                             list present devices (flat by default; --view groups by bus,\n"
+    "                             type, connection, or driver; --json emits an array or groups)\n"
     "  show <id> [--json]         show one device's full record\n";
 
 constexpr const char* kKernelLogUsageText =
@@ -64,7 +65,10 @@ constexpr const char* kUsageText =
     "state)\n"
     "  restore [--preview] <id>   restore a snapshot, or --preview to show the change without "
     "restoring\n"
-    "  delete <id>                delete a snapshot (id may be any unique prefix)\n";
+    "  delete <id>                delete a snapshot (id may be any unique prefix)\n"
+    "\n"
+    "       devmgr doctor [--json]              (diagnostic & rescue check; works without GUI or "
+    "daemon)\n";
 
 // Scoped usage: a user who typed `snapshot` and got the arguments wrong is
 // asking about snapshots, so the snapshot table is the answer.
@@ -759,6 +763,227 @@ int doDevicesLog(const Context& context, const std::vector<std::string>& rest, s
     return kOk;
 }
 
+int doDoctor(const Context& context, const std::vector<std::string>& rest, std::ostream& out,
+             std::ostream& err) {
+    bool json = false;
+    for (const auto& a : rest) {
+        if (a == "--json") {
+            json = true;
+        } else {
+            err << "devmgr: unexpected argument '" << a << "'\n";
+            err << "usage: devmgr doctor [--json]\n";
+            return kUsage;
+        }
+    }
+
+    const auto& caps = context.capabilities;
+    nlohmann::ordered_json report;
+    report["version"] = core::versionLine("devmgr");
+    report["capabilities"] = {
+        {"device_enumeration", caps.deviceEnumeration},
+        {"hotplug", caps.hotplug},
+        {"device_control", caps.deviceControl},
+        {"driver_management", caps.driverManagement},
+        {"privileged_channel", caps.privilegedChannel},
+        {"update_providers", caps.updateProviders},
+        {"criticality_probing", caps.criticalityProbing},
+        {"system_info", caps.systemInfo},
+        {"kernel_log", caps.kernelLog},
+    };
+
+    std::vector<std::string> issues;
+    bool localFailure = false;
+
+    // 1. System posture (read-only, no daemon needed).
+    nlohmann::ordered_json sysJson;
+    if (caps.systemInfo) {
+        if (auto info = context.systemInfo.query()) {
+            sysJson["status"] = "ok";
+            sysJson["os_version"] = info->osVersion;
+            sysJson["kernel_version"] = info->kernelVersion;
+            if (info->secureBoot.has_value()) {
+                sysJson["secure_boot"] = *info->secureBoot ? "enabled" : "disabled";
+            } else {
+                sysJson["secure_boot"] = "unknown";
+            }
+            sysJson["lockdown_mode"] = info->lockdownMode;
+            sysJson["reboot_pending"] = info->rebootPending;
+        } else {
+            sysJson["status"] = "error";
+            sysJson["error"] = info.error().message;
+            issues.push_back("system info unavailable: " + info.error().message);
+        }
+    } else {
+        sysJson["status"] = "unsupported";
+    }
+    report["system"] = std::move(sysJson);
+
+    // 2. Device inventory & hardware diagnostic summary (read-only, no daemon).
+    nlohmann::ordered_json devJson;
+    if (caps.deviceEnumeration) {
+        if (auto devices = context.enumerator.enumerate()) {
+            std::size_t disabledCount = 0;
+            std::size_t errorCount = 0;
+            std::size_t pcieDegraded = 0;
+            std::size_t pcieSlotLimited = 0;
+            std::size_t problemCount = 0;
+            std::size_t unboundWithCandidate = 0;
+            std::size_t unboundNoDriver = 0;
+            for (const auto& d : *devices) {
+                if (d.status == core::DeviceStatus::Disabled) ++disabledCount;
+                if (d.status == core::DeviceStatus::Error) ++errorCount;
+                if (d.problem.has_value()) ++problemCount;
+                if (d.pcieLink.has_value()) {
+                    const auto v = core::judgePcieLink(*d.pcieLink).verdict;
+                    if (v == core::PcieLinkVerdict::Degraded) ++pcieDegraded;
+                    if (v == core::PcieLinkVerdict::LimitedBySlot) ++pcieSlotLimited;
+                }
+                const auto badge =
+                    core::judgeDriverBadge(d, d.status == core::DeviceStatus::Disabled
+                                                  ? core::DisabledLookupState::Disabled
+                                                  : core::DisabledLookupState::NotDisabled);
+                if (badge == core::DriverDiagnosticBadge::NotBoundModuleAvailable)
+                    ++unboundWithCandidate;
+                if (badge == core::DriverDiagnosticBadge::NoDriverInKernel) ++unboundNoDriver;
+            }
+            devJson["status"] = "ok";
+            devJson["total"] = devices->size();
+            devJson["disabled"] = disabledCount;
+            devJson["error"] = errorCount;
+            devJson["problem_codes"] = problemCount;
+            devJson["pcie_degraded"] = pcieDegraded;
+            devJson["pcie_slot_limited"] = pcieSlotLimited;
+            devJson["unbound_with_candidate_module"] = unboundWithCandidate;
+            devJson["unbound_no_kernel_driver"] = unboundNoDriver;
+
+            if (errorCount > 0) {
+                issues.push_back(std::to_string(errorCount) + " device(s) in error state");
+            }
+            if (problemCount > 0) {
+                issues.push_back(std::to_string(problemCount) +
+                                 " device(s) reporting hardware problem codes");
+            }
+            if (pcieDegraded > 0) {
+                issues.push_back(std::to_string(pcieDegraded) +
+                                 " PCIe device(s) running at degraded link width");
+            }
+            if (unboundWithCandidate > 0) {
+                issues.push_back(std::to_string(unboundWithCandidate) +
+                                 " unbound device(s) have a matching kernel module available");
+            }
+        } else {
+            localFailure = true;
+            devJson["status"] = "error";
+            devJson["error"] = devices.error().message;
+            issues.push_back("device enumeration failed: " + devices.error().message);
+        }
+    } else {
+        devJson["status"] = "unsupported";
+    }
+    report["devices"] = std::move(devJson);
+
+    // 3. Privileged helper (devmgrd) reachability — read-only, never prompts Polkit.
+    nlohmann::ordered_json daemonJson;
+    if (caps.privilegedChannel) {
+        if (auto snaps = context.channel.snapshotList()) {
+            daemonJson["state"] = "reachable";
+            daemonJson["snapshot_count"] = snaps->size();
+        } else if (isDaemonUnavailableError(snaps.error())) {
+            daemonJson["state"] = "unreachable";
+            daemonJson["detail"] = snaps.error().message;
+            issues.push_back("devmgrd helper unreachable (read-only diagnostics still work): " +
+                             snaps.error().message);
+        } else {
+            daemonJson["state"] = "degraded";
+            daemonJson["detail"] = snaps.error().message;
+            issues.push_back("devmgrd helper degraded: " + snaps.error().message);
+        }
+    } else {
+        daemonJson["state"] = "unsupported";
+    }
+    report["daemon"] = std::move(daemonJson);
+
+    // 4. Update providers (read-only availability probe).
+    auto provArray = nlohmann::ordered_json::array();
+    for (pal::IUpdateProvider* provider : context.updateProviders) {
+        if (provider == nullptr) continue;
+        const auto avail = provider->availability();
+        const std::string statusStr = avail.available ? "available" : "unavailable";
+        nlohmann::ordered_json pj{{"id", provider->providerId()}, {"state", statusStr}};
+        if (avail.version && !avail.version->empty()) pj["version"] = *avail.version;
+        if (avail.error && !avail.error->message.empty()) pj["reason"] = avail.error->message;
+        if (!avail.notices.empty()) pj["notices"] = avail.notices;
+        provArray.push_back(std::move(pj));
+        if (!avail.available) {
+            issues.push_back(
+                "update provider '" + provider->providerId() + "' is unavailable" +
+                (avail.error && !avail.error->message.empty() ? ": " + avail.error->message : ""));
+        }
+    }
+    report["update_providers"] = std::move(provArray);
+    report["issues"] = issues;
+
+    if (json) {
+        out << report.dump(2) << "\n";
+        return localFailure ? kFailed : kOk;
+    }
+
+    out << "Cross-Device Manager Doctor (" << report["version"].get<std::string>() << ")\n";
+    out << "\nSystem:\n";
+    if (report["system"]["status"] == "ok") {
+        out << "  OS:           " << report["system"]["os_version"].get<std::string>() << "\n";
+        out << "  Kernel:       " << report["system"]["kernel_version"].get<std::string>() << "\n";
+        out << "  Secure Boot:  " << report["system"]["secure_boot"].get<std::string>() << "\n";
+        out << "  Lockdown:     " << report["system"]["lockdown_mode"].get<std::string>() << "\n";
+        out << "  Reboot pend.: " << (report["system"]["reboot_pending"].get<bool>() ? "yes" : "no")
+            << "\n";
+    } else {
+        out << "  Status:       " << report["system"]["status"].get<std::string>() << "\n";
+    }
+
+    out << "\nDaemon (devmgrd):\n";
+    out << "  State:        " << report["daemon"]["state"].get<std::string>() << "\n";
+    if (report["daemon"].contains("snapshot_count")) {
+        out << "  Snapshots:    " << report["daemon"]["snapshot_count"].get<std::size_t>() << "\n";
+    }
+    if (report["daemon"].contains("detail")) {
+        out << "  Detail:       " << report["daemon"]["detail"].get<std::string>() << "\n";
+    }
+
+    out << "\nDevices:\n";
+    if (report["devices"]["status"] == "ok") {
+        out << "  Total:        " << report["devices"]["total"].get<std::size_t>() << "\n";
+        out << "  Disabled:     " << report["devices"]["disabled"].get<std::size_t>() << "\n";
+        out << "  Errors:       " << report["devices"]["error"].get<std::size_t>() << "\n";
+        out << "  Problem code: " << report["devices"]["problem_codes"].get<std::size_t>() << "\n";
+        out << "  PCIe degrad.: " << report["devices"]["pcie_degraded"].get<std::size_t>() << "\n";
+        out << "  Unbound+mod:  "
+            << report["devices"]["unbound_with_candidate_module"].get<std::size_t>() << "\n";
+    } else {
+        out << "  Status:       " << report["devices"]["status"].get<std::string>() << "\n";
+        if (report["devices"].contains("error")) {
+            out << "  Error:        " << report["devices"]["error"].get<std::string>() << "\n";
+        }
+    }
+
+    if (!report["update_providers"].empty()) {
+        out << "\nUpdate Providers:\n";
+        for (const auto& pj : report["update_providers"]) {
+            out << "  " << pj["id"].get<std::string>() << ": " << pj["state"].get<std::string>();
+            if (pj.contains("reason")) out << " (" << pj["reason"].get<std::string>() << ")";
+            out << "\n";
+        }
+    }
+
+    out << "\nFindings:\n";
+    if (issues.empty()) {
+        out << "  (no issues detected)\n";
+    } else {
+        for (const auto& issue : issues) out << "  - " << issue << "\n";
+    }
+    return localFailure ? kFailed : kOk;
+}
+
 int runDevices(const Context& context, const std::vector<std::string>& args, std::ostream& out,
                std::ostream& err) {
     if (args.empty()) {
@@ -809,6 +1034,7 @@ int run(const Context& context, const std::vector<std::string>& args, std::ostre
     // line has touched any backend, so the no-args, unknown-family and usage
     // paths make no connection attempt of any kind (task 6.2).
     if (family == "snapshot") return runSnapshot(context.channel, rest, out, err);
+    if (family == "doctor") return doDoctor(context, rest, out, err);
     if (family == "devices" && inventory) return runDevices(context, rest, out, err);
     if (family == "devices") {
         // The platform has no enumerator, so this verb cannot exist here. Said

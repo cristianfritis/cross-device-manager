@@ -31,6 +31,9 @@ struct Context {
     pal::IDeviceEnumerator& enumerator;
     pal::PlatformCapabilities capabilities;
     pal::IKernelLog& kernelLog = pal::refusingKernelLog();
+    pal::IDriverManager& drivers = pal::refusingDriverManager();
+    pal::ISystemInfo& systemInfo = pal::refusingSystemInfo();
+    std::vector<pal::IUpdateProvider*> updateProviders{};
 };
 
 // Runs one CLI invocation. `args` are the tokens after argv[0] (i.e. starting

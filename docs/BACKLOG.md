@@ -26,7 +26,7 @@
 | S04 | Reliable topology, functional deduplication & hotplug | **Done** | Ancestor walk to nearest modeled subsystem in `udev_device_mapper.cpp` (preserving `stableId`), sysfs path-prefix parent fallback in `device_grouping.cpp`, `nativeId` deduplication in `UdevDeviceEnumerator` and `DeviceService::applyEnumeration`/`applyDelta` (re-keying without duplicates), `nativeId`-keyed burst coalescing in `HotplugService`, and `ENOBUFS` netlink overrun recovery in `UdevHotplugMonitor`. |
 | S05 | Driver, PCIe, IOMMU & Windows problem-code diagnostics | **Done** | Implemented pure core diagnostics (`core/diagnostics.hpp`), Linux sysfs PCIe/IOMMU/kmod readers with per-pass caching, Windows `CM_PROB_*` problem-code catalog & `DEVPKEY_PciDevice_*` link mapping, `DeviceDetailVM` Diagnostics section, JSON schema, and CLI `devices show` output. |
 | S06 | Device-correlated kernel logs (`/dev/kmsg`) | **Done** | Implemented pure `/dev/kmsg` parser & A.4 cursor accumulator (`core/kernel_log.hpp`), `pal::IKernelLog`, Linux `KmsgReader` with bounded sysfs child-node key-set walk, D-Bus ApiVersion 5 `ReadDeviceLogs` + B3 path validation + `org.devmgr.read-kernel-log` (`CAP_SYSLOG`), `ApplicationFacade` direct-then-daemon fallback, `DeviceLogVM` (5000-record client cap), CLI `devices log`, and on-demand GUI/TUI kernel log panes. |
-| S07 | Diagnostic & rescue CLI (works without GUI/daemon) | **Partial** | `devmgr devices list/show` and `devmgr snapshot ...` exist; add `doctor`/capabilities/backend status and read-only diagnostics usable without GUI or daemon. |
+| S07 | Diagnostic & rescue CLI (works without GUI/daemon) | **Done** | Added `devmgr doctor [--json]` (system posture, capabilities, daemon reachability/degraded status, local device/PCIe/problem/unbound-driver summary, update provider availability) usable without GUI or daemon, alongside `devices list/show/log` and `snapshot ...`. |
 | S08 | Packaging, signing, compatibility & upgrade tests | **Partial** | DEB/RPM/tarball, checksums, minisign, SBOM exist; need upgrade/downgrade matrix, systemd + OpenRC verification, and explicit Windows artifact/support policy. |
 
 ### A — Key v1.0 differentiators (pick subset after S)
@@ -69,6 +69,6 @@
 4. ~~**S05 (`diag-hardware`) + Windows problem codes**~~ — read-only PCIe/IOMMU/driver/CM_PROB diagnostics
 5. ~~**S06 (`diag-kmsg`)**~~ — device-correlated `/dev/kmsg` logs + ApiVersion 5 `ReadDeviceLogs` + on-demand GUI/TUI/CLI surfaces
 6. ~~**S04**~~ — Canonical topology, dedup & hotplug hardening
-7. **S07** — Diagnostic/rescue CLI (`doctor`, capabilities, offline inventory parity)
+7. ~~**S07**~~ — Diagnostic/rescue CLI (`doctor`, capabilities, offline inventory parity)
 8. **S08** — Packaging, signing, compatibility & upgrade verification
 9. Selected **Tier A** differentiators (`A01`, `A02`, `A03`, `A08`, `A12`)

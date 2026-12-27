@@ -1222,3 +1222,89 @@ TEST(CliDevicesLog, DirectReadPermissionFallbackJsonAndUnsupportedPlatform) {
         EXPECT_EQ(code, cli::kUsage);
     }
 }
+
+TEST(CliDoctor, ReportsHealthyAndDegradedStatesWithoutRequiringDaemon) {
+    struct StubSystemInfo final : devmgr::pal::ISystemInfo {
+        devmgr::core::Result<Info> query() override {
+            Info i;
+            i.osVersion = "Arch Linux";
+            i.kernelVersion = "6.12.0";
+            i.secureBoot = true;
+            i.lockdownMode = "integrity";
+            i.rebootPending = false;
+            return i;
+        }
+    };
+
+    FakeChannel ch;
+    ch.list = {meta(id64("abcd"), SnapshotTrigger::Manual, "", "baseline")};
+    FakeEnumerator enumerator;
+    devmgr::core::Device gpu;
+    gpu.id = devmgr::core::DeviceId{"pci-gpu"};
+    gpu.bus = devmgr::core::BusType::Pci;
+    gpu.name = "GPU";
+    gpu.pcieLink = devmgr::core::PcieLink{.currentWidth = 4,
+                                          .maxWidth = 16,
+                                          .currentSpeedTenthsGt = 80,
+                                          .maxSpeedTenthsGt = 160,
+                                          .upstreamMaxWidth = 16,
+                                          .upstreamMaxSpeedTenthsGt = 160,
+                                          .powerState = devmgr::core::PciePowerState::D0};
+    gpu.aliasModules = std::vector<std::string>{"amdgpu"};
+    enumerator.devices = {gpu};
+    StubSystemInfo sysInfo;
+
+    // 1. Healthy host with --json.
+    {
+        std::ostringstream out;
+        std::ostringstream err;
+        const cli::Context ctx{.channel = ch,
+                               .enumerator = enumerator,
+                               .capabilities = {.deviceEnumeration = true,
+                                                .privilegedChannel = true,
+                                                .systemInfo = true,
+                                                .kernelLog = true},
+                               .systemInfo = sysInfo};
+        const int code = cli::run(ctx, {"doctor", "--json"}, out, err);
+        EXPECT_EQ(code, cli::kOk) << err.str();
+        const auto parsed = nlohmann::json::parse(out.str());
+        EXPECT_EQ(parsed["system"]["os_version"], "Arch Linux");
+        EXPECT_EQ(parsed["system"]["secure_boot"], "enabled");
+        EXPECT_EQ(parsed["daemon"]["state"], "reachable");
+        EXPECT_EQ(parsed["daemon"]["snapshot_count"], 1U);
+        EXPECT_EQ(parsed["devices"]["total"], 1U);
+        EXPECT_EQ(parsed["devices"]["pcie_degraded"], 1U);
+        EXPECT_EQ(parsed["devices"]["unbound_with_candidate_module"], 1U);
+    }
+
+    // 2. Daemon unreachable -> doctor still succeeds (rescue mode) and reports local inventory.
+    {
+        ch.listError = Error{Error::Code::Busy, "helper timed out"};
+        std::ostringstream out;
+        std::ostringstream err;
+        const cli::Context ctx{.channel = ch,
+                               .enumerator = enumerator,
+                               .capabilities = {.deviceEnumeration = true,
+                                                .privilegedChannel = true,
+                                                .systemInfo = true},
+                               .systemInfo = sysInfo};
+        const int code = cli::run(ctx, {"doctor"}, out, err);
+        EXPECT_EQ(code, cli::kOk) << err.str();
+        EXPECT_NE(out.str().find("unreachable"), std::string::npos);
+        EXPECT_NE(out.str().find("Total:        1"), std::string::npos);
+    }
+
+    // 3. Enumeration failure returns kFailed.
+    {
+        enumerator.failure = Error{Error::Code::Io, "sysfs unreadable"};
+        std::ostringstream out;
+        std::ostringstream err;
+        const cli::Context ctx{.channel = ch,
+                               .enumerator = enumerator,
+                               .capabilities = {.deviceEnumeration = true},
+                               .systemInfo = sysInfo};
+        const int code = cli::run(ctx, {"doctor"}, out, err);
+        EXPECT_EQ(code, cli::kFailed);
+        EXPECT_NE(out.str().find("sysfs unreadable"), std::string::npos);
+    }
+}

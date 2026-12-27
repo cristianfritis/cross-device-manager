@@ -1,10 +1,11 @@
 # devmgr_cli_lib: the CLI's transport-free logic (verb dispatch, unique-prefix
 # resolution, exit-code mapping, output formatting). Built unconditionally so its
 # unit tests run even in the nosdbus configuration.
+find_package(nlohmann_json CONFIG REQUIRED)
 add_library(devmgr_cli_lib STATIC src/cli.cpp)
 # Repo-root-relative includes for the private src/ header, matching daemon/.
 target_include_directories(devmgr_cli_lib PUBLIC ${CMAKE_SOURCE_DIR})
-target_link_libraries(devmgr_cli_lib PUBLIC devmgr_core)
+target_link_libraries(devmgr_cli_lib PUBLIC devmgr_core PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(devmgr_cli_lib PUBLIC cxx_std_20)
 
 # The `devmgr` binary needs a platform backend, not a transport: its inventory
