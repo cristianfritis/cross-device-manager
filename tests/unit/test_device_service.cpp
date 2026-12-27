@@ -198,3 +198,43 @@ TEST(DeviceServiceDelta, ChangeOfUnknownActsAsAddAndRemoveOfAbsentIsNoop) {
     EXPECT_EQ(added, 1);
     EXPECT_EQ(service.devices().size(), 1u);
 }
+
+TEST(DeviceServiceTest, ApplyEnumerationDeduplicatesDuplicateNativeIds) {
+    runtime::EventBus bus;
+    app::DeviceService svc(bus);
+
+    core::Device first = dev("dev-early", "Generic USB");
+    first.nativeId = "/sys/devices/pci0000:00/usb1/1-3";
+    core::Device second = dev("dev-rich", "Logitech Mouse");
+    second.nativeId = "/sys/devices/pci0000:00/usb1/1-3";
+
+    svc.applyEnumeration({first, second});
+    ASSERT_EQ(svc.devices().size(), 1u);
+    EXPECT_EQ(svc.devices().front().id.value, "dev-rich");
+    EXPECT_EQ(svc.devices().front().name, "Logitech Mouse");
+}
+
+TEST(DeviceServiceDelta, RekeyedUeventOnSameNativeIdReplacesWithoutDuplicating) {
+    using devmgr::pal::HotplugEvent;
+    runtime::EventBus bus;
+    app::DeviceService service(bus);
+
+    int added = 0;
+    int removed = 0;
+    auto sA = bus.subscribe<core::DeviceAddedEvent>([&](const auto&) { ++added; });
+    auto sR = bus.subscribe<core::DeviceRemovedEvent>([&](const auto&) { ++removed; });
+
+    core::Device early = dev("dev-early", "USB Device");
+    early.nativeId = "/sys/devices/pci0000:00/usb1/1-5";
+    service.applyDelta(HotplugEvent{HotplugEvent::Action::Added, early});
+    ASSERT_EQ(service.devices().size(), 1u);
+
+    core::Device enriched = dev("dev-enriched", "YubiKey 5");
+    enriched.nativeId = early.nativeId;
+    service.applyDelta(HotplugEvent{HotplugEvent::Action::Changed, enriched});
+
+    ASSERT_EQ(service.devices().size(), 1u);
+    EXPECT_EQ(service.devices().front().id.value, "dev-enriched");
+    EXPECT_EQ(removed, 1);
+    EXPECT_EQ(added, 2);
+}

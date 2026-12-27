@@ -3,6 +3,7 @@
 #include <libudev.h>
 #include <poll.h>
 #include <sys/eventfd.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -132,7 +133,20 @@ void UdevHotplugMonitor::readLoop() {
             [[maybe_unused]] const ssize_t r = ::read(wakeFd_, &drain, sizeof drain);
             break;
         }
-        if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) break;  // socket dead/overrun
+        if (fds[0].revents & (POLLHUP | POLLNVAL)) break;  // socket closed/invalid
+        if (fds[0].revents & POLLERR) {
+            // Netlink raises ENOBUFS during extreme hotplug storms. Clear the
+            // transient socket error, drain whatever remains queued, and keep
+            // listening instead of permanently killing hotplug for the session.
+            int soErr = 0;
+            socklen_t len = sizeof(soErr);
+            if (::getsockopt(fds[0].fd, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 &&
+                soErr == ENOBUFS) {
+                drainEvents();
+                continue;
+            }
+            break;
+        }
         if ((fds[0].revents & POLLIN) == 0) continue;
 
         drainEvents();

@@ -380,4 +380,21 @@ TEST(DeviceGrouping, ConnectionViewBuildsHierarchyAndPreservesAncestorsOnFilter)
     EXPECT_EQ(filtered[0].rows[2].depth, 2);
 }
 
+TEST(DeviceGrouping, ConnectionViewFallsBackToSysfsPathAncestorWhenParentAbsent) {
+    const std::vector<Device> devices = {
+        makeDevice("pci-xhci", BusType::Pci, "xHCI Host", "xhci_hcd", std::nullopt,
+                   "/sys/devices/pci0000:00/0000:00:14.0"),
+        makeDevice("usb-dev", BusType::Usb, "USB Camera", "uvcvideo", std::nullopt,
+                   "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-3/1-3:1.0"),
+    };
+    const auto index = buildDeviceSnapshotIndex(devices);
+    const auto groups = groupDevices(devices, index, DeviceView::Connection, "");
+    ASSERT_EQ(groups.size(), 1U);
+    ASSERT_EQ(groups[0].rows.size(), 2U);
+    EXPECT_EQ(groups[0].rows[0].deviceIndex, 0U);
+    EXPECT_EQ(groups[0].rows[0].depth, 0);
+    EXPECT_EQ(groups[0].rows[1].deviceIndex, 1U);
+    EXPECT_EQ(groups[0].rows[1].depth, 1);
+}
+
 }  // namespace devmgr::core

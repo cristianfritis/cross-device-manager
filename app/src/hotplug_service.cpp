@@ -43,8 +43,12 @@ void HotplugService::stop() {
 
 void HotplugService::onEvent(const pal::HotplugEvent& event) {
     std::scoped_lock lock(mutex_);
-    const std::string id = event.device.id.value;
-    auto it = pending_.find(id);
+    // Key burst coalescing by physical nativeId when present so an add/change/
+    // remove burst on the same sysfs node collapses together even when udev
+    // enriches or strips properties across uevents (changing derived DeviceId).
+    const std::string key =
+        !event.device.nativeId.empty() ? event.device.nativeId : event.device.id.value;
+    auto it = pending_.find(key);
     if (it != pending_.end()) {
         // Best-effort: if flush() has already been dequeued by the scheduler,
         // this cancel() is a no-op and that flush fires immediately (slightly
@@ -59,7 +63,7 @@ void HotplugService::onEvent(const pal::HotplugEvent& event) {
         if (timer_.cancel(it->second.handle)) --outstandingFlushes_;
         it->second.event = event;
     } else {
-        it = pending_.emplace(id, Pending{.event = event, .handle = 0}).first;
+        it = pending_.emplace(key, Pending{.event = event, .handle = 0}).first;
     }
     // Claim this schedule's outstanding status right here, in the same
     // critical section as the schedule() call below — not from inside
@@ -67,7 +71,7 @@ void HotplugService::onEvent(const pal::HotplugEvent& event) {
     // while this flush is dequeued-but-not-yet-run. See the class doc
     // comment.
     ++outstandingFlushes_;
-    it->second.handle = timer_.schedule(window_, [this, id] { flush(id); });
+    it->second.handle = timer_.schedule(window_, [this, key] { flush(key); });
 }
 
 void HotplugService::flush(const std::string& id) {

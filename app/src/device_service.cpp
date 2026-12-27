@@ -10,14 +10,14 @@
 namespace devmgr::app {
 namespace {
 
-// A removal event's DeviceId is not trustworthy: real udev strips the
-// ID_VENDOR_ID / ID_MODEL_ID / ID_SERIAL_SHORT properties from a `remove`
-// uevent, so the hotplug monitor derives a different id than the one recorded
-// at add time. The platform-native id (a sysfs path on Linux, a device
-// instance id on Windows) is the one field that is present and identical on
-// both events, so a removal that misses on id falls back to matching it.
-auto findForRemoval(std::unordered_map<std::string, core::Device>& model,
-                    const core::Device& event) {
+// A hotplug uevent's derived DeviceId can differ from the stored model's id:
+// real udev strips ID_VENDOR_ID / ID_MODEL_ID / ID_SERIAL_SHORT on `remove`
+// uevents, and can enrich those same properties between `add` and `change/bind`.
+// The platform-native id (sysfs path on Linux, device instance id on Windows)
+// is stable across the device's lifetime, so both removal and update fall back
+// to matching it and prevent duplicate entries for the same physical node.
+auto findByIdOrNativeId(std::unordered_map<std::string, core::Device>& model,
+                        const core::Device& event) {
     auto it = model.find(event.id.value);
     if (it != model.end() || event.nativeId.empty()) return it;
     return std::ranges::find_if(
@@ -33,9 +33,25 @@ void DeviceService::applyEnumeration(std::vector<core::Device> snapshot) {
 
     {
         std::scoped_lock lock(mutex_);
-        std::unordered_map<std::string, core::Device> next;
-        next.reserve(snapshot.size());
+        // Deduplicate by non-empty nativeId (last/richest entry wins) while
+        // preserving stable DeviceId keys for state.json / snapshot parity.
+        std::unordered_map<std::string, std::size_t> nativeToIdx;
+        std::vector<core::Device> deduped;
+        deduped.reserve(snapshot.size());
         for (auto& d : snapshot) {
+            if (!d.nativeId.empty()) {
+                auto [it, inserted] = nativeToIdx.emplace(d.nativeId, deduped.size());
+                if (!inserted) {
+                    deduped[it->second] = std::move(d);
+                    continue;
+                }
+            }
+            deduped.push_back(std::move(d));
+        }
+
+        std::unordered_map<std::string, core::Device> next;
+        next.reserve(deduped.size());
+        for (auto& d : deduped) {
             const std::string key = d.id.value;
             auto prev = model_.find(key);
             if (prev == model_.end()) {
@@ -67,13 +83,20 @@ void DeviceService::applyDelta(const pal::HotplugEvent& event) {
         std::scoped_lock lock(mutex_);
         const std::string key = event.device.id.value;
         if (event.action == pal::HotplugEvent::Action::Removed) {
-            if (auto it = findForRemoval(model_, event.device); it != model_.end()) {
+            if (auto it = findByIdOrNativeId(model_, event.device); it != model_.end()) {
                 removed = core::DeviceRemovedEvent{it->second.id};
                 model_.erase(it);
             }
         } else {  // Added or Changed — reconcile against the live model
-            auto it = model_.find(key);
+            auto it = findByIdOrNativeId(model_, event.device);
             if (it == model_.end()) {
+                model_.emplace(key, event.device);
+                added = core::DeviceAddedEvent{event.device};
+            } else if (it->first != key) {
+                // Same physical nativeId re-keyed after udev property enrichment:
+                // replace cleanly instead of leaving a duplicate row behind.
+                removed = core::DeviceRemovedEvent{it->second.id};
+                model_.erase(it);
                 model_.emplace(key, event.device);
                 added = core::DeviceAddedEvent{event.device};
             } else if (!(it->second == event.device)) {

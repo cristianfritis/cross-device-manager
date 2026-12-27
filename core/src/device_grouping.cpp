@@ -371,12 +371,36 @@ void resolveParentLinks(std::span<const Device> devices,
                         const std::unordered_map<std::string_view, std::size_t>& idToIndex,
                         DeviceSnapshotIndex& index) {
     const std::size_t n = devices.size();
+    std::unordered_map<std::string_view, std::size_t> nativeToIndex;
+    nativeToIndex.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!devices[i].nativeId.empty()) nativeToIndex.emplace(devices[i].nativeId, i);
+    }
+
     for (std::size_t i = 0; i < n; ++i) {
         const auto& parentOpt = devices[i].parent;
-        if (!parentOpt.has_value() || parentOpt->value.empty()) continue;
-        const auto it = idToIndex.find(parentOpt->value);
-        if (it == idToIndex.end() || it->second == i) continue;  // ignore dangling/self links
-        index.parentIndices[i] = it->second;
+        if (parentOpt.has_value()) {
+            if (parentOpt->value.empty()) continue;
+            const auto it = idToIndex.find(parentOpt->value);
+            if (it == idToIndex.end() || it->second == i) continue;  // ignore dangling/self links
+            index.parentIndices[i] = it->second;
+            continue;
+        }
+        // Fallback for Linux sysfs paths when parent was not explicitly set:
+        // resolve the nearest enumerated ancestor directory by path prefix.
+        std::string_view path = devices[i].nativeId;
+        if (!path.starts_with("/sys/devices/")) continue;
+        while (true) {
+            const std::size_t slash = path.rfind('/');
+            if (slash == std::string_view::npos || slash <= std::string_view("/sys/devices").size())
+                break;
+            path = path.substr(0, slash);
+            if (const auto it = nativeToIndex.find(path);
+                it != nativeToIndex.end() && it->second != i) {
+                index.parentIndices[i] = it->second;
+                break;
+            }
+        }
     }
 
     const std::vector<bool> inCycle = findCyclicNodes(index.parentIndices);

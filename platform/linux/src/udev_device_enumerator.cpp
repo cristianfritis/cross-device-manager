@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "devmgr/platform/linux/linux_hardware_diagnostics.hpp"
@@ -56,6 +57,7 @@ core::Result<std::vector<core::Device>> UdevDeviceEnumerator::enumerate() {
     HardwareDiagPassCache diagCache;
 
     std::vector<core::Device> out;
+    std::unordered_set<std::string> seenNativeIds;
     udev_list_entry* entry = nullptr;
     udev_list_entry_foreach(entry, udev_enumerate_get_list_entry(en.get())) {
         const char* syspath = udev_list_entry_get_name(entry);  // entry NAME == syspath
@@ -63,6 +65,7 @@ core::Result<std::vector<core::Device>> UdevDeviceEnumerator::enumerate() {
 
         UdevDev dev{udev_device_new_from_syspath(udev.get(), syspath)};
         if (!dev) {  // FAULT ISOLATION: one bad device never aborts the scan
+            if (!seenNativeIds.insert(syspath).second) continue;
             core::Device bad;
             bad.id = core::DeviceId{std::string("dev-err-") + syspath};
             bad.nativeId = syspath;
@@ -72,6 +75,7 @@ core::Result<std::vector<core::Device>> UdevDeviceEnumerator::enumerate() {
             continue;
         }
         core::Device mapped = mapDevice(dev.get());
+        if (!mapped.nativeId.empty() && !seenNativeIds.insert(mapped.nativeId).second) continue;
         const std::filesystem::path devPath(mapped.nativeId);
         if (mapped.bus == core::BusType::Pci) {
             mapped.pcieLink = readSysfsPcieLink(devPath, diagCache);

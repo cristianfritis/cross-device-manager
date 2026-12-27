@@ -140,3 +140,31 @@ TEST(HotplugService, RepeatedNearZeroWindowDestructionDoesNotRaceOrHang) {
     }
     SUCCEED();
 }
+
+TEST(HotplugService, AddThenDegradedIdRemoveOnSameNativeIdCoalescesWithoutGhost) {
+    devmgr::runtime::EventBus bus;
+    devmgr::runtime::DelayedScheduler timer;
+    devmgr::app::DeviceService service(bus);
+    devmgr::test::FakeHotplugMonitor monitor;
+
+    std::atomic<int> added{0};
+    auto sA =
+        bus.subscribe<devmgr::core::DeviceAddedEvent>([&](const auto&) { added.fetch_add(1); });
+
+    devmgr::app::HotplugService hotplug(monitor, service, timer, 30ms);
+    ASSERT_TRUE(hotplug.start().has_value());
+
+    using Ev = devmgr::pal::HotplugEvent;
+    auto addDev = usbDevice("dev-full-props", "Flash Drive");
+    addDev.nativeId = "/sys/devices/pci0000:00/usb1/1-9";
+    auto remDev = usbDevice("dev-stripped-props", "1-9");
+    remDev.nativeId = addDev.nativeId;
+
+    monitor.emit(Ev{Ev::Action::Added, addDev});
+    monitor.emit(Ev{Ev::Action::Removed, remDev});
+
+    std::this_thread::sleep_for(120ms);
+    EXPECT_EQ(added.load(), 0);
+    EXPECT_TRUE(service.devices().empty());
+    hotplug.stop();
+}

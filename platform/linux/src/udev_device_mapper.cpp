@@ -1,5 +1,6 @@
 #include "udev_device_mapper.hpp"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -91,8 +92,22 @@ core::Device mapDevice(udev_device* d) {
                      ? core::DeviceStatus::Disabled
                      : core::DeviceStatus::Active;
 
-    if (udev_device* parent = udev_device_get_parent(d)) {  // BORROWED — no unref
-        dev.parent = core::DeviceId{idFor(parent)};
+    // Walk up past unmodeled intermediate sysfs nodes (e.g. pci host root
+    // directories or acpi/usb_host wrappers) to the nearest ancestor in
+    // kSubsystems so physical topology and USB-parent deduplication stay
+    // intact while preserving each device's own stableId verbatim.
+    constexpr int kMaxParentHops = 32;
+    udev_device* cur = udev_device_get_parent(d);  // BORROWED — no unref
+    for (int hop = 0; cur != nullptr && hop < kMaxParentHops;
+         ++hop, cur = udev_device_get_parent(cur)) {
+        const std::string_view pSub = sv(udev_device_get_subsystem(cur));
+        const bool modeled =
+            !pSub.empty() &&
+            std::ranges::any_of(kSubsystems, [pSub](std::string_view s) { return s == pSub; });
+        if (modeled) {
+            dev.parent = core::DeviceId{idFor(cur)};
+            break;
+        }
     }
 
     udev_list_entry* p = nullptr;
