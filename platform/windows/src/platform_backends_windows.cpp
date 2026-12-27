@@ -47,7 +47,8 @@ class WindowsPlatformBackends final : public PlatformBackends {
                .privileged = refusingPrivilegedChannel(),
                .systemInfo = sysinfo_,
                .criticality = refusingCriticalityProber(),
-               .updateProviders = {}} {}
+               .updateProviders = {},
+               .kernelLog = refusingKernelLog()} {}
 
     [[nodiscard]] const BackendSet& backends() const override { return set_; }
 
@@ -65,7 +66,8 @@ class WindowsPlatformBackends final : public PlatformBackends {
                                     .privilegedChannel = false,
                                     .updateProviders = false,
                                     .criticalityProbing = false,
-                                    .systemInfo = true};
+                                    .systemInfo = true,
+                                    .kernelLog = false};
     }
 
    private:

@@ -117,8 +117,18 @@ core::Result<void> RefusingPrivilegedChannel::snapshotDelete(const std::string& 
     return refuse();
 }
 
+core::Result<core::KernelLogReply> RefusingKernelLog::readDeviceLogs(
+    const std::string& /*nativeId*/, const core::KernelLogQuery& /*query*/) {
+    return refuse();
+}
+
 core::Result<core::SnapshotDiff> RefusingPrivilegedChannel::snapshotDiff(
     const std::string& /*baseId*/, const std::string& /*targetId*/) {
+    return refuse();
+}
+
+core::Result<core::KernelLogReply> RefusingPrivilegedChannel::readDeviceLogs(
+    const std::string& /*nativeId*/, const core::KernelLogQuery& /*query*/, bool /*interactive*/) {
     return refuse();
 }
 
@@ -157,6 +167,11 @@ ISystemInfo& refusingSystemInfo() {
 
 ICriticalityProber& refusingCriticalityProber() {
     static RefusingCriticalityProber instance;
+    return instance;
+}
+
+IKernelLog& refusingKernelLog() {
+    static RefusingKernelLog instance;
     return instance;
 }
 

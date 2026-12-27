@@ -17,10 +17,14 @@ namespace devmgr::platform_linux {
 // s target_id) -> s, empty target_id meaning live system state — plus the
 // InvalidArgs error name below. Every v2/v3 verb is untouched, so a v3 client
 // keeps working against a v4 daemon.
+// ApiVersion 5 (S06 / diag-kmsg): one additive read verb —
+// ReadDeviceLogs(s sysfs_path, t after_seq, b from_start, u limit,
+// b interactive) -> (aa{sv} records, a{sv} meta). All v2/v3/v4 verbs
+// unchanged.
 inline constexpr const char* kBusName = "org.devmgr.Manager1";
 inline constexpr const char* kObjectPath = "/org/devmgr/Manager1";
 inline constexpr const char* kInterfaceName = "org.devmgr.Manager1";
-inline constexpr std::uint32_t kApiVersion = 4;
+inline constexpr std::uint32_t kApiVersion = 5;
 
 inline constexpr const char* kErrCritical = "org.devmgr.Error.CriticalDevice";
 inline constexpr const char* kErrNotAuthorized = "org.devmgr.Error.NotAuthorized";

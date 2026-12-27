@@ -31,6 +31,7 @@ Audited against the tree at beta-06 task 1.3 (`daemon/`, `platform/linux/`).
 | `/lib/modules/**` (incl. `modules.dep`, `.ko` files) | libkmod module resolution and load | readable under `ProtectSystem=strict` |
 | `/run/udev/**` | libudev device database | readable |
 | `/var/lib/devmgrd/**` | snapshot store + persisted desired state | `StateDirectory=devmgrd` |
+| `/dev/kmsg` | read-only per-device kernel log correlation (`ReadDeviceLogs`, S06) when `kernel.dmesg_restrict=1` or node mode blocks unprivileged open | `ProtectKernelLogs=no`, `BindReadOnlyPaths=/dev/kmsg`, `DeviceAllow=/dev/kmsg r`, `CAP_SYSLOG` |
 
 Not read: user home directories (`ProtectHome=yes`), `/tmp` beyond the private
 instance (`PrivateTmp=yes`), any network resource.
@@ -78,6 +79,10 @@ Required:
 
 - **`CAP_SYS_MODULE`** — `init_module`/`finit_module`/`delete_module` via
   libkmod. Module load/unload is a spec'd product capability.
+- **`CAP_SYSLOG`** — read-only `open("/dev/kmsg", O_RDONLY | O_NONBLOCK)` for
+  `ReadDeviceLogs` (`org.devmgr.read-kernel-log`) on hosts with
+  `kernel.dmesg_restrict=1`. Never used at startup; only invoked on explicit
+  user request after Polkit authorization.
 
 Dropped from the previous (beta-05) bounding set, with reasons:
 
@@ -89,17 +94,21 @@ Dropped from the previous (beta-05) bounding set, with reasons:
 | `CAP_CHOWN` | The daemon never changes ownership — no `chown` call exists. |
 | `CAP_FOWNER` | The daemon never changes permissions or overrides owner checks — no `chmod` call exists. |
 
-Correspondingly `CapabilityBoundingSet=CAP_SYS_MODULE`.
+Correspondingly `CapabilityBoundingSet=CAP_SYS_MODULE CAP_SYSLOG`.
 
 ## Deliberately-off protections
 
-Two sandbox directives that would otherwise be standard are **off**, because the
-product is exactly the thing they block:
+Three sandbox directives that would otherwise be standard are **off**, because
+the product is exactly the thing they block:
 
 - **`ProtectKernelTunables=no`** — it remounts `/sys` read-only. Writing sysfs
   attributes (`authorized`, bind/unbind, `driver_override`) is the core feature.
 - **`ProtectKernelModules=no`** — it blocks module load/unload, a spec'd
   capability with its own polkit action.
+- **`ProtectKernelLogs=no`** — it blocks `/dev/kmsg` access needed by
+  `ReadDeviceLogs` (`org.devmgr.read-kernel-log`) when unprivileged access is
+  restricted by `kernel.dmesg_restrict=1`. Paired with `BindReadOnlyPaths=/dev/kmsg`
+  and `DeviceAllow=/dev/kmsg r` so write access is never granted.
 
 Both are stated explicitly in the unit rather than merely omitted, so that an
 audit of the unit maps line-for-line onto this document.

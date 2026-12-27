@@ -93,14 +93,22 @@ class IpcRoundTripTest : public ::testing::Test {
         fs::create_directories(root_ / "modprobe.d");
     }
 
-    void startDaemon(const char* authority) {
+    void startDaemon(const char* authority, const std::string& kmsgPath = {}) {
         daemonPid_ = ::fork();
         ASSERT_NE(daemonPid_, -1);
         if (daemonPid_ == 0) {
-            ::execl(DEVMGRD_BIN, "devmgrd", "--bus", "session", "--sysfs-root", root_.c_str(),
-                    "--mounts-path", (root_ / "mounts").c_str(), "--state-dir",
-                    (root_ / "state").c_str(), "--modprobe-dir", (root_ / "modprobe.d").c_str(),
-                    "--authority", authority, static_cast<char*>(nullptr));
+            if (kmsgPath.empty()) {
+                ::execl(DEVMGRD_BIN, "devmgrd", "--bus", "session", "--sysfs-root", root_.c_str(),
+                        "--mounts-path", (root_ / "mounts").c_str(), "--state-dir",
+                        (root_ / "state").c_str(), "--modprobe-dir", (root_ / "modprobe.d").c_str(),
+                        "--authority", authority, static_cast<char*>(nullptr));
+            } else {
+                ::execl(DEVMGRD_BIN, "devmgrd", "--bus", "session", "--sysfs-root", root_.c_str(),
+                        "--mounts-path", (root_ / "mounts").c_str(), "--state-dir",
+                        (root_ / "state").c_str(), "--modprobe-dir", (root_ / "modprobe.d").c_str(),
+                        "--kmsg-path", kmsgPath.c_str(), "--authority", authority,
+                        static_cast<char*>(nullptr));
+            }
             ::_exit(127);
         }
         // Up when a bogus-path call stops failing with "helper unavailable".
@@ -636,4 +644,56 @@ TEST_F(IpcRoundTripTest, InvalidStateJsonStartsDegradedKeepsReadsAndRefusesMutat
     EXPECT_EQ(runCli("snapshot create --label blocked").code, 5);
     EXPECT_EQ(runCli("snapshot restore " + snapA.substr(0, 12)).code, 5);
     EXPECT_EQ(runCli("snapshot delete " + snapA.substr(0, 12)).code, 5);
+}
+
+TEST_F(IpcRoundTripTest, ReadDeviceLogsRoundTripsThroughDbusApiVersion5) {
+    const fs::path kmsgFile = root_ / "kmsg.fixture";
+    {
+        std::ofstream out(kmsgFile);
+        out << "6,50,1000000,-;unrelated pci msg\n"
+               " SUBSYSTEM=pci\n"
+               " DEVICE=+pci:0000:00:00.0\n"
+               "4,51,2000000,-;usb reset warning\n"
+               " SUBSYSTEM=usb\n"
+               " DEVICE=+usb:1-4\n"
+               "6,52,3000000,-;usb ready\n"
+               " SUBSYSTEM=usb\n"
+               " DEVICE=+usb:1-4\n";
+    }
+    startDaemon("allow-all", kmsgFile.string());
+
+    DbusPrivilegedChannel channel(DbusPrivilegedChannel::Bus::Session);
+    const auto reply = channel.readDeviceLogs(
+        device_.string(), devmgr::core::KernelLogQuery{.fromStart = true, .limit = 10}, true);
+    ASSERT_TRUE(reply.has_value()) << reply.error().message;
+    ASSERT_EQ(reply->records.size(), 2U);
+    EXPECT_EQ(reply->records[0].seq, 51ULL);
+    EXPECT_EQ(reply->records[0].text, "usb reset warning");
+    EXPECT_EQ(reply->records[1].seq, 52ULL);
+    EXPECT_EQ(reply->records[1].text, "usb ready");
+    ASSERT_TRUE(reply->meta.nextSeq.has_value());
+    EXPECT_EQ(*reply->meta.nextSeq, 52ULL);
+    EXPECT_EQ(reply->meta.firstAvailableSeq, 50ULL);
+    EXPECT_FALSE(reply->meta.lost);
+    EXPECT_FALSE(reply->meta.truncated);
+
+    // B3 rejection over D-Bus: /sys/devices/virtual/... must fail with NotFound.
+    const fs::path virt = root_ / "devices/virtual/net/lo";
+    fs::create_directories(virt);
+    const auto rejected = channel.readDeviceLogs(
+        virt.string(), devmgr::core::KernelLogQuery{.fromStart = true, .limit = 10}, true);
+    ASSERT_FALSE(rejected.has_value());
+    EXPECT_EQ(rejected.error().code, Error::Code::NotFound);
+
+    // Empty kmsg initial scan omits next_seq over the wire and deserializes as nullopt.
+    stopDaemon();
+    {
+        std::ofstream out(kmsgFile, std::ios::trunc);
+    }
+    startDaemon("allow-all", kmsgFile.string());
+    const auto emptyReply = channel.readDeviceLogs(
+        device_.string(), devmgr::core::KernelLogQuery{.fromStart = true, .limit = 10}, true);
+    ASSERT_TRUE(emptyReply.has_value()) << emptyReply.error().message;
+    EXPECT_TRUE(emptyReply->records.empty());
+    EXPECT_FALSE(emptyReply->meta.nextSeq.has_value());
 }

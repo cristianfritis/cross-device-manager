@@ -15,6 +15,7 @@ inline constexpr const char* kActionSetDeviceEnabled = "org.devmgr.set-device-en
 inline constexpr const char* kActionManageModules = "org.devmgr.manage-modules";
 inline constexpr const char* kActionManageDrivers = "org.devmgr.manage-drivers";
 inline constexpr const char* kActionManageSnapshots = "org.devmgr.manage-snapshots";
+inline constexpr const char* kActionReadKernelLog = "org.devmgr.read-kernel-log";
 
 // validate → guard → authorize → act (unchanged, spec §6.2). New in Phase 5:
 // SetDeviceEnabled persists desired state (StateStore); Bind/UnbindDriver are
@@ -30,7 +31,7 @@ class RequestProcessor {
                      IAuthority& authority, pal::IDriverManager& drivers,
                      pal::IDeviceEnumerator& enumerator, StateStore& store,
                      SnapshotService& snapshots, std::mutex& applyMutex,
-                     std::string sysfsRoot = "/sys");
+                     std::string sysfsRoot = "/sys", pal::IKernelLog* kernelLog = nullptr);
 
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) — CallerId aliases std::string
     core::Result<void> setDeviceEnabled(const CallerId& caller, const std::string& sysfsPath,
@@ -67,10 +68,21 @@ class RequestProcessor {
     core::Result<core::SnapshotDiff> snapshotDiff(const std::string& baseId,
                                                   const std::string& targetId);
 
+    // ApiVersion 5 (S06 / diag-kmsg): strict B3 path check under <sysfs>/devices
+    // with allowlisted bus subsystem -> polkit org.devmgr.read-kernel-log ->
+    // filtered KmsgReader scan. Read-only, never touches StateStore.
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) — CallerId aliases std::string
+    core::Result<core::KernelLogReply> readDeviceLogs(const CallerId& caller,
+                                                      const std::string& sysfsPath,
+                                                      const core::KernelLogQuery& query,
+                                                      bool interactive);
+
    private:
     core::Result<std::string> canonicalContained(const std::string& sysfsPath) const;
+    core::Result<std::string> canonicalLogDevicePath(const std::string& sysfsPath) const;
     core::Result<void> ensureStateHealthy() const;
-    core::Result<void> authorize(const CallerId& caller, const char* action);
+    core::Result<void> authorize(const CallerId& caller, const char* action,
+                                 bool interactive = true);
     core::Result<void> guardModuleUnload(const std::string& name);
     core::Result<void> applyDisable(const std::string& canonical);
     core::Result<void> applyEnable(const std::string& canonical);
@@ -87,6 +99,7 @@ class RequestProcessor {
     SnapshotService& snapshots_;
     std::mutex& applyMutex_;
     std::string sysfsRoot_;
+    pal::IKernelLog* kernelLog_ = nullptr;
 };
 
 }  // namespace devmgr::daemon

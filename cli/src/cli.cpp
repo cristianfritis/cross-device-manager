@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
 #include <ctime>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <string_view>
@@ -16,6 +18,7 @@
 #include "devmgr/core/device_json.hpp"
 #include "devmgr/core/device_presentation.hpp"
 #include "devmgr/core/diagnostics.hpp"
+#include "devmgr/core/kernel_log.hpp"
 #include "devmgr/core/models.hpp"
 #include "devmgr/core/snapshot_history.hpp"
 #include "devmgr/core/snapshot_json.hpp"
@@ -48,6 +51,10 @@ constexpr const char* kInventoryUsageText =
     "[{\"group\",\"devices\"}])\n"
     "  show <id> [--json]         show one device's full record\n";
 
+constexpr const char* kKernelLogUsageText =
+    "  log <id> [--limit N] [--after SEQ] [--json]\n"
+    "                             show kernel log messages correlated with one device\n";
+
 constexpr const char* kUsageText =
     "usage: devmgr [--bus system|session] snapshot <command>\n"
     "  list [--json]              list snapshots (short id, date, trigger, reason)\n"
@@ -70,9 +77,12 @@ int usage(std::ostream& err) {
 // inventory table appears only when the running platform has a device
 // enumerator, so usage never advertises a verb this binary would refuse
 // (task 6.9).
-int topLevelUsage(std::ostream& err, bool inventoryOffered) {
+int topLevelUsage(std::ostream& err, bool inventoryOffered, bool kernelLogOffered = false) {
     err << kUsageText;
-    if (inventoryOffered) err << kInventoryUsageText;
+    if (inventoryOffered) {
+        err << kInventoryUsageText;
+        if (kernelLogOffered) err << kKernelLogUsageText;
+    }
     return kUsage;
 }
 
@@ -645,16 +655,122 @@ int doDevicesShow(pal::IDeviceEnumerator& enumerator, const std::vector<std::str
     return kOk;
 }
 
-int runDevices(pal::IDeviceEnumerator& enumerator, const std::vector<std::string>& args,
-               std::ostream& out, std::ostream& err) {
+template <typename UInt>
+std::optional<UInt> parseUnsignedArg(std::string_view text) {
+    if (text.empty()) return std::nullopt;
+    UInt value = 0;
+    const char* begin = text.data();
+    const char* end = begin + text.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, value, 10);
+    if (ec != std::errc{} || ptr != end) return std::nullopt;
+    return value;
+}
+
+int doDevicesLog(const Context& context, const std::vector<std::string>& rest, std::ostream& out,
+                 std::ostream& err) {
+    if (!context.capabilities.kernelLog) {
+        err << "devmgr: device kernel logs are not available on this platform\n";
+        return kFailed;
+    }
+    bool json = false;
+    std::optional<std::string> id;
+    core::KernelLogQuery query;
+    for (std::size_t i = 0; i < rest.size(); ++i) {
+        const std::string& a = rest[i];
+        if (a == "--json") {
+            json = true;
+        } else if (a == "--limit") {
+            if (i + 1 >= rest.size()) {
+                err << "devmgr: --limit needs a value\n";
+                return kUsage;
+            }
+            const auto parsed = parseUnsignedArg<std::uint32_t>(rest[++i]);
+            if (!parsed || *parsed == 0U) {
+                err << "devmgr: --limit must be a positive integer\n";
+                return kUsage;
+            }
+            query.limit = *parsed;
+        } else if (a == "--after") {
+            if (i + 1 >= rest.size()) {
+                err << "devmgr: --after needs a sequence number\n";
+                return kUsage;
+            }
+            const auto parsed = parseUnsignedArg<std::uint64_t>(rest[++i]);
+            if (!parsed) {
+                err << "devmgr: --after must be a non-negative integer\n";
+                return kUsage;
+            }
+            query.fromStart = false;
+            query.afterSeq = *parsed;
+        } else if (a.starts_with("--")) {
+            err << "devmgr: unexpected argument '" << a << "'\n";
+            return kUsage;
+        } else if (!id) {
+            id = a;
+        } else {
+            err << "devmgr: unexpected argument '" << a << "'\n";
+            return kUsage;
+        }
+    }
+    if (!id) {
+        err << "devmgr: devices log needs a device id\n";
+        return kUsage;
+    }
+
+    auto devices = context.enumerator.enumerate();
+    if (!devices) return reportEnumerationFailure(err, devices.error());
+    const auto match =
+        std::ranges::find_if(*devices, [&id](const core::Device& d) { return d.id.value == *id; });
+    if (match == devices->end()) {
+        err << "devmgr: no device matches id '" << *id << "'\n";
+        return kNotFound;
+    }
+
+    auto reply = context.kernelLog.readDeviceLogs(match->nativeId, query);
+    if (!reply && reply.error().code == core::Error::Code::Permission &&
+        context.capabilities.privilegedChannel) {
+        reply = context.channel.readDeviceLogs(match->nativeId, query, /*interactive=*/true);
+    }
+    if (!reply) return reportError(err, reply.error());
+
+    if (json) {
+        out << core::kernelLogReplyToJson(*reply) << "\n";
+        return kOk;
+    }
+    out << core::kKernelLogScopeSentence << "\n";
+    if (reply->meta.lost) {
+        out << "Note: unread kernel log records were overwritten before this read.\n";
+    }
+    if (reply->meta.keySetTruncated) {
+        out << "Note: device child-node walk hit its safety limit; some child keys may be "
+               "omitted.\n";
+    }
+    if (reply->meta.truncated) {
+        out << "Note: more matching records exist; showing up to " << query.limit << " records.\n";
+    }
+    if (reply->records.empty()) {
+        out << "(no matching kernel log records)\n";
+    } else {
+        for (const auto& r : reply->records) out << core::formatKernelLogRecord(r) << "\n";
+    }
+    if (reply->meta.nextSeq) {
+        out << "Next cursor: " << *reply->meta.nextSeq << "\n";
+    }
+    return kOk;
+}
+
+int runDevices(const Context& context, const std::vector<std::string>& args, std::ostream& out,
+               std::ostream& err) {
     if (args.empty()) {
-        err << "devmgr: devices needs a command (list|show)\n";
+        err << (context.capabilities.kernelLog ? "devmgr: devices needs a command (list|show|log)\n"
+                                               : "devmgr: devices needs a command (list|show)\n");
         return kUsage;
     }
     const std::string& verb = args.front();
     const std::vector<std::string> rest(args.begin() + 1, args.end());
-    if (verb == "list") return doDevicesList(enumerator, rest, out, err);
-    if (verb == "show") return doDevicesShow(enumerator, rest, out, err);
+    if (verb == "list") return doDevicesList(context.enumerator, rest, out, err);
+    if (verb == "show") return doDevicesShow(context.enumerator, rest, out, err);
+    if (verb == "log") return doDevicesLog(context, rest, out, err);
     err << "devmgr: unknown devices command '" << verb << "'\n";
     return kUsage;
 }
@@ -684,22 +800,24 @@ int run(const Context& context, const std::vector<std::string>& args, std::ostre
     // inventory family at all is a build-and-machine fact, not something to
     // discover by calling the enumerator and failing (design D1).
     const bool inventory = context.capabilities.deviceEnumeration;
-    if (args.empty()) return topLevelUsage(err, inventory);
+    const bool kernelLog = context.capabilities.kernelLog;
+    if (args.empty()) return topLevelUsage(err, inventory, kernelLog);
     const std::string& family = args.front();
     const std::vector<std::string> rest(args.begin() + 1, args.end());
-    // `snapshot` reaches the channel; `devices` never does. Nothing above this
-    // line has touched either backend, so the no-args, unknown-family and usage
+    // `snapshot` reaches the channel; `devices list`/`show` never do (`devices
+    // log` falls back to the channel only on Permission). Nothing above this
+    // line has touched any backend, so the no-args, unknown-family and usage
     // paths make no connection attempt of any kind (task 6.2).
     if (family == "snapshot") return runSnapshot(context.channel, rest, out, err);
-    if (family == "devices" && inventory) return runDevices(context.enumerator, rest, out, err);
+    if (family == "devices" && inventory) return runDevices(context, rest, out, err);
     if (family == "devices") {
         // The platform has no enumerator, so this verb cannot exist here. Said
         // once, calmly, with no instruction to act on — there is nothing the
         // user can install or start that would change it.
         err << "devmgr: device inventory is not available on this platform\n";
-        return topLevelUsage(err, /*inventoryOffered=*/false);
+        return topLevelUsage(err, /*inventoryOffered=*/false, /*kernelLogOffered=*/false);
     }
-    return topLevelUsage(err, inventory);
+    return topLevelUsage(err, inventory, kernelLog);
 }
 
 int run(pal::IPrivilegedChannel& channel, const std::vector<std::string>& args, std::ostream& out,

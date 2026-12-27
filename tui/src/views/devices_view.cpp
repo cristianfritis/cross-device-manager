@@ -11,11 +11,13 @@
 namespace devmgr::tui::views {
 
 namespace {
-std::vector<LegendEntry> devicesLegend(bool diagnosable) {
+std::vector<LegendEntry> devicesLegend(bool diagnosable, bool kernelLogSupported) {
     std::vector<LegendEntry> keys{
         {"/=filter", "/=filt"}, "v=view", {"r=refresh", "r=ref"}, {"e=enable/disable", "e=en/dis"},
-        {"U=unbind", "U=unb"},  "B=bind", {"[/]=width", "[]"},
+        {"U=unbind", "U=unb"},  "B=bind",
     };
+    if (kernelLogSupported) keys.emplace_back("L=log");
+    keys.emplace_back("[/]=width", "[]");
     if (diagnosable) keys.emplace_back("i=diagnostics", "i=diag");
     keys.emplace_back("q=quit");
     return keys;
@@ -55,7 +57,8 @@ ftxui::Element renderDevicesView(DevicesView v, const Theme& theme) {
                               (v.viewLabel.empty() ? std::string("Bus") : v.viewLabel) + " view";
     Elements top = {
         renderTabBar(v.activeTab, theme),
-        text(fitLegend(title, devicesLegend(diagnosable), v.terminalWidth, theme.ellipsis())) |
+        text(fitLegend(title, devicesLegend(diagnosable, v.kernelLogSupported), v.terminalWidth,
+                       theme.ellipsis())) |
             bold,
     };
     if (!v.banner.empty()) {

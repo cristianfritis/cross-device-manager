@@ -42,7 +42,8 @@ class ApplicationFacade {
                       pal::ICriticalityProber* prober = nullptr,
                       pal::IDriverManager* drivers = nullptr,
                       pal::ISystemInfo* systemInfo = nullptr,
-                      std::vector<pal::IUpdateProvider*> updateProviders = {})
+                      std::vector<pal::IUpdateProvider*> updateProviders = {},
+                      pal::IKernelLog* kernelLog = nullptr)
         : enumerator_(enumerator),
           scheduler_(scheduler),
           bus_(bus),
@@ -51,6 +52,7 @@ class ApplicationFacade {
           prober_(prober),
           drivers_(drivers),
           systemInfo_(systemInfo),
+          kernelLog_(kernelLog),
           updateProviders_(std::move(updateProviders)),
           // Derived, so capabilities() stays truthful for a directly-wired
           // facade. Hotplug and device control are not this facade's seams —
@@ -63,7 +65,8 @@ class ApplicationFacade {
                         .privilegedChannel = channel_ != nullptr,
                         .updateProviders = !updateProviders_.empty(),
                         .criticalityProbing = prober_ != nullptr,
-                        .systemInfo = systemInfo_ != nullptr} {
+                        .systemInfo = systemInfo_ != nullptr,
+                        .kernelLog = kernelLog_ != nullptr} {
         backendStatus_.applyCapabilities(capabilities_);
     }
 
@@ -84,6 +87,7 @@ class ApplicationFacade {
           prober_(&backends.criticality),
           drivers_(&backends.drivers),
           systemInfo_(&backends.systemInfo),
+          kernelLog_(&backends.kernelLog),
           updateProviders_(backends.updateProviders),
           capabilities_(capabilities) {
         // Resolved once, here: a backend whose capability the platform does not
@@ -219,6 +223,17 @@ class ApplicationFacade {
     // outcome to report on.
     std::optional<core::RestoreOutcome> lastRestoreOutcome() const;
 
+    // S06 / diag-kmsg: reads device-correlated kernel logs on a worker thread.
+    // Tries direct IKernelLog first; falls back to IPrivilegedChannel ONLY on
+    // Permission (EPERM/EACCES, e.g. kernel.dmesg_restrict=1). Never runs on
+    // startup — caller invokes on explicit user request.
+    core::Result<core::KernelLogReply> readDeviceLogsSync(const core::DeviceId& id,
+                                                          const core::KernelLogQuery& query,
+                                                          bool interactive = true);
+    std::future<core::Result<core::KernelLogReply>> deviceLog(const core::DeviceId& id,
+                                                              const core::KernelLogQuery& query,
+                                                              bool interactive = true);
+
    private:
     std::future<void> runChannelTask(
         std::string taskId, std::string okMessage, bool modulesChanged,
@@ -252,6 +267,7 @@ class ApplicationFacade {
     pal::ICriticalityProber* prober_ = nullptr;
     pal::IDriverManager* drivers_ = nullptr;
     pal::ISystemInfo* systemInfo_ = nullptr;
+    pal::IKernelLog* kernelLog_ = nullptr;
 
     std::vector<pal::IUpdateProvider*> updateProviders_;
     pal::PlatformCapabilities capabilities_;

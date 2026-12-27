@@ -4,6 +4,7 @@
 #include "devmgr/pal/refusing_backends.hpp"
 #include "devmgr/platform/linux/dkms_status_provider.hpp"
 #include "devmgr/platform/linux/kmod_driver_manager.hpp"
+#include "devmgr/platform/linux/kmsg_reader.hpp"
 #include "devmgr/platform/linux/linux_criticality_prober.hpp"
 #include "devmgr/platform/linux/linux_system_info.hpp"
 #include "devmgr/platform/linux/sysfs_device_controller.hpp"
@@ -49,7 +50,8 @@ class LinuxPlatformBackends final : public PlatformBackends {
 #endif
                .systemInfo = sysinfo_,
                .criticality = prober_,
-               .updateProviders = {}} {
+               .updateProviders = {},
+               .kernelLog = kmsgReader_} {
 #ifndef DEVMGR_HAS_SDBUS
         (void)options;
 #endif
@@ -80,7 +82,8 @@ class LinuxPlatformBackends final : public PlatformBackends {
                                     // this only says Linux has providers at all.
                                     .updateProviders = true,
                                     .criticalityProbing = true,
-                                    .systemInfo = true};
+                                    .systemInfo = true,
+                                    .kernelLog = true};
     }
 
    private:
@@ -103,6 +106,7 @@ class LinuxPlatformBackends final : public PlatformBackends {
     // not of which surface happens to use it. Constructing it touches nothing;
     // it only remembers the sysfs root.
     platform_linux::SysfsDeviceController controller_;
+    platform_linux::KmsgReader kmsgReader_;
 #ifdef DEVMGR_HAS_SDBUS
     platform_linux::DbusPrivilegedChannel channel_;  // system bus → devmgrd
     platform_linux::FwupdUpdateProvider fwupd_;

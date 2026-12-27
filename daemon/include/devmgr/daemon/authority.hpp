@@ -14,21 +14,24 @@ using CallerId = std::string;
 class IAuthority {
    public:
     virtual ~IAuthority() = default;
-    // True = authorized. Interactive authentication may block for ~minutes.
-    virtual core::Result<bool> checkAuthorized(const CallerId& caller,
-                                               const std::string& actionId) = 0;
+    // True = authorized. When `interactive` is true, polkit may prompt and block
+    // for ~minutes; when false, only an existing cached authorization qualifies.
+    virtual core::Result<bool> checkAuthorized(const CallerId& caller, const std::string& actionId,
+                                               bool interactive = true) = 0;
 };
 
 class AllowAllAuthority final : public IAuthority {
    public:
-    core::Result<bool> checkAuthorized(const CallerId&, const std::string&) override {
+    core::Result<bool> checkAuthorized(const CallerId&, const std::string&,
+                                       bool /*interactive*/ = true) override {
         return true;
     }
 };
 
 class DenyAllAuthority final : public IAuthority {
    public:
-    core::Result<bool> checkAuthorized(const CallerId&, const std::string&) override {
+    core::Result<bool> checkAuthorized(const CallerId&, const std::string&,
+                                       bool /*interactive*/ = true) override {
         return false;
     }
 };

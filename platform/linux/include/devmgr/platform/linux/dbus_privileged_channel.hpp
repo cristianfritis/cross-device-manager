@@ -30,6 +30,9 @@ class DbusPrivilegedChannel final : public pal::IPrivilegedChannel {
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) — two snapshot ids
     core::Result<core::SnapshotDiff> snapshotDiff(const std::string& baseId,
                                                   const std::string& targetId) override;
+    core::Result<core::KernelLogReply> readDeviceLogs(const std::string& nativeId,
+                                                      const core::KernelLogQuery& query,
+                                                      bool interactive) override;
 
    private:
     core::Result<void> ensureApi(std::uint32_t minVersion);

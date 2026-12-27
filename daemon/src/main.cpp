@@ -23,6 +23,7 @@
 #include "devmgr/daemon/state_store.hpp"
 #include "devmgr/platform/linux/dbus_contract.hpp"
 #include "devmgr/platform/linux/kmod_driver_manager.hpp"
+#include "devmgr/platform/linux/kmsg_reader.hpp"
 #include "devmgr/platform/linux/linux_criticality_prober.hpp"
 #include "devmgr/platform/linux/sysfs_device_controller.hpp"
 #include "devmgr/platform/linux/udev_device_enumerator.hpp"
@@ -38,6 +39,7 @@ struct Options {
     std::string authority = "polkit";
     std::string stateDir = "/var/lib/devmgrd";
     std::string modprobeDir = "/etc/modprobe.d";
+    std::string kmsgPath = "/dev/kmsg";
     bool valid = true;
 };
 
@@ -49,7 +51,8 @@ Options parse(std::span<char*> args) {
                                                             {"--mounts-path", &opts.mountsPath},
                                                             {"--authority", &opts.authority},
                                                             {"--state-dir", &opts.stateDir},
-                                                            {"--modprobe-dir", &opts.modprobeDir}};
+                                                            {"--modprobe-dir", &opts.modprobeDir},
+                                                            {"--kmsg-path", &opts.kmsgPath}};
     for (std::size_t i = 1; i < args.size(); ++i) {
         const auto flag = flags.find(args[i]);
         if (flag == flags.end() || i + 1 == args.size()) {
@@ -111,6 +114,7 @@ int serve(const Options& opts) {
         platform_linux::SysfsDeviceController controller(opts.sysfsRoot);
         platform_linux::LinuxCriticalityProber prober(opts.sysfsRoot, opts.mountsPath);
         platform_linux::KmodDriverManager drivers({.sysfsRoot = opts.sysfsRoot});
+        platform_linux::KmsgReader kernelLog(opts.kmsgPath, opts.sysfsRoot);
         platform_linux::UdevDeviceEnumerator enumerator;
         std::mutex applyMutex;
         auto authority = makeAuthority(opts.authority);
@@ -120,7 +124,8 @@ int serve(const Options& opts) {
                                           opts.modprobeDir);
         (void)snapshots.cleanupStaleModprobeTempFiles();
         daemon::RequestProcessor processor(controller, prober, *authority, drivers, enumerator,
-                                           store, snapshots, applyMutex, opts.sysfsRoot);
+                                           store, snapshots, applyMutex, opts.sysfsRoot,
+                                           &kernelLog);
         daemon::EnforcementService enforcement(enumerator, controller, prober, store, applyMutex);
         if (store.isDegraded())
             spdlog::warn("startup enforcement skipped while state store is degraded");

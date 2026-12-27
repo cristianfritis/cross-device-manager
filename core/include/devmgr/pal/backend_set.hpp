@@ -3,6 +3,7 @@
 
 #include "devmgr/pal/criticality.hpp"
 #include "devmgr/pal/interfaces.hpp"
+#include "devmgr/pal/refusing_backends.hpp"
 
 namespace devmgr::pal {
 
@@ -29,6 +30,7 @@ struct BackendSet {
     ISystemInfo& systemInfo;
     ICriticalityProber& criticality;
     std::vector<IUpdateProvider*> updateProviders;
+    IKernelLog& kernelLog = refusingKernelLog();
 };
 
 }  // namespace devmgr::pal

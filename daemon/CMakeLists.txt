@@ -12,7 +12,8 @@ add_library(devmgrd_lib STATIC
     src/snapshot_service.cpp
     src/enforcement_service.cpp
     src/sysfs_device_probe.cpp)
-target_include_directories(devmgrd_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(devmgrd_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                       PRIVATE ${CMAKE_SOURCE_DIR}/platform/linux/include)
 target_link_libraries(devmgrd_lib PUBLIC devmgr_core PRIVATE nlohmann_json::nlohmann_json)
 target_compile_features(devmgrd_lib PUBLIC cxx_std_20)
 

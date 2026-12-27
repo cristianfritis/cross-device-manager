@@ -89,7 +89,8 @@ int main(int argc, char** argv) {
         // nowhere else.
         const devmgr::cli::Context context{.channel = (*backends)->backends().privileged,
                                            .enumerator = (*backends)->backends().enumerator,
-                                           .capabilities = (*backends)->capabilities()};
+                                           .capabilities = (*backends)->capabilities(),
+                                           .kernelLog = (*backends)->backends().kernelLog};
         return devmgr::cli::run(context, args, std::cout, std::cerr);
     } catch (const std::exception& e) {
         // Belt-and-suspenders: every channel verb already catches sdbus errors

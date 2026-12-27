@@ -223,6 +223,7 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
       modulesVm_(modulesVm),
       updatesVm_(updatesVm),
       snapshotsVm_(snapshotsVm),
+      deviceLogVm_(facade, dispatcher),
       bus_(bus),
       actions_(std::move(actions)) {
     setWindowTitle(QStringLiteral("Device Manager"));
@@ -590,6 +591,73 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     devicesDetail_ = makeDetailPanel(devicesCopyValueAction_, /*includeDeviceIdCopy=*/true);
     detailTree_ = devicesDetail_.tree;
 
+    // On-demand device kernel log pane (S06 / diag-kmsg): strictly hidden on
+    // platforms without kernelLog capability, and never loaded at startup.
+    deviceLogButton_ = new QToolButton;
+    deviceLogButton_->setText(QStringLiteral("Kernel Log"));
+    deviceLogButton_->setCheckable(true);
+    deviceLogButton_->setAutoRaise(true);
+    deviceLogButton_->setEnabled(false);
+    deviceLogButton_->setAccessibleName(QStringLiteral("Toggle device kernel log"));
+
+    refreshDeviceLogButton_ = new QToolButton;
+    refreshDeviceLogButton_->setText(QStringLiteral("Refresh Log"));
+    refreshDeviceLogButton_->setAutoRaise(true);
+    refreshDeviceLogButton_->setVisible(false);
+    refreshDeviceLogButton_->setAccessibleName(QStringLiteral("Refresh device kernel log"));
+
+    deviceLogHeaderLabel_ = new QLabel;
+    deviceLogHeaderLabel_->setWordWrap(false);
+    {
+        QPalette pal = deviceLogHeaderLabel_->palette();
+        pal.setColor(QPalette::WindowText, pal.color(QPalette::PlaceholderText));
+        deviceLogHeaderLabel_->setPalette(pal);
+    }
+
+    deviceLogBar_ = new QWidget;
+    auto* deviceLogBarLayout = new QHBoxLayout(deviceLogBar_);
+    deviceLogBarLayout->setContentsMargins(4, 2, 4, 2);
+    deviceLogBarLayout->setSpacing(6);
+    deviceLogBarLayout->addWidget(deviceLogButton_, 0);
+    deviceLogBarLayout->addWidget(refreshDeviceLogButton_, 0);
+    deviceLogBarLayout->addWidget(deviceLogHeaderLabel_, 1);
+    deviceLogBar_->setVisible(caps.kernelLog);
+
+    deviceLogView_ = new QTextEdit;
+    deviceLogView_->setReadOnly(true);
+    deviceLogView_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    deviceLogView_->setAccessibleName(QStringLiteral("Device kernel log"));
+
+    devicesDetailStack_ = new QStackedWidget;
+    devicesDetailStack_->addWidget(devicesDetail_.container);
+    devicesDetailStack_->addWidget(deviceLogView_);
+
+    auto* devicesRight = new QWidget;
+    auto* devicesRightLayout = new QVBoxLayout(devicesRight);
+    devicesRightLayout->setContentsMargins(0, 0, 0, 0);
+    devicesRightLayout->setSpacing(2);
+    devicesRightLayout->addWidget(deviceLogBar_, 0);
+    devicesRightLayout->addWidget(devicesDetailStack_, 1);
+
+    connect(deviceLogButton_, &QToolButton::toggled, this, [this](bool checked) {
+        deviceLogOpen_ = checked;
+        if (checked) {
+            if (const auto id = listVm_.selectedDeviceId()) {
+                deviceLogForId_ = *id;
+                deviceLogVm_.loadOrRefresh(*id);
+            }
+        }
+        updateDeviceLogPane();
+    });
+    connect(refreshDeviceLogButton_, &QToolButton::clicked, this, [this] {
+        if (const auto id = listVm_.selectedDeviceId()) {
+            deviceLogForId_ = *id;
+            deviceLogVm_.loadOrRefresh(*id);
+            updateDeviceLogPane();
+        }
+    });
+    deviceLogVm_.setOnChanged([this] { updateDeviceLogPane(); });
+
     // devmgrd owns every mutation verb on this page and the disabled-state
     // overlay behind its rows, so an unreachable daemon is explained here too
     // (§14 F1). Full-width above the splitter; collapses when healthy.
@@ -611,7 +679,7 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     leftLayout->addWidget(listView_);
 
     devicesSplitter_ = new QSplitter;
-    configureSplitterPanes(devicesSplitter_, left, devicesDetail_.container);
+    configureSplitterPanes(devicesSplitter_, left, devicesRight);
 
     auto* devicesPage = new QWidget;
     auto* devicesPageLayout = new QVBoxLayout(devicesPage);
@@ -1149,6 +1217,43 @@ void MainWindow::updateDetailPane() {
                          devicesDetail_.badges,
                          detailVm_.detailDocument(listVm_.selectedDeviceId()));
     updateDetailCopyAction(detailTree_, devicesCopyValueAction_);
+    updateDeviceLogPane();
+}
+
+void MainWindow::updateDeviceLogPane() {
+    const bool supported = facade_.capabilities().kernelLog;
+    const auto selectedId = listVm_.selectedDeviceId();
+    deviceLogBar_->setVisible(supported);
+    deviceLogButton_->setEnabled(supported && selectedId.has_value());
+    if (!supported) {
+        deviceLogOpen_ = false;
+        devicesDetailStack_->setCurrentWidget(devicesDetail_.container);
+        return;
+    }
+    const bool showLog = deviceLogOpen_ && deviceLogForId_.has_value();
+    refreshDeviceLogButton_->setVisible(showLog);
+    refreshDeviceLogButton_->setEnabled(selectedId.has_value() && !deviceLogVm_.loading());
+    devicesDetailStack_->setCurrentWidget(showLog
+                                              ? static_cast<QWidget*>(deviceLogView_)
+                                              : static_cast<QWidget*>(devicesDetail_.container));
+    if (!showLog) {
+        deviceLogHeaderLabel_->clear();
+        return;
+    }
+    const auto shownDevice = facade_.findById(*deviceLogForId_);
+    QString header =
+        QStringLiteral("Kernel log — %1")
+            .arg(shownDevice ? QString::fromStdString(core::displayDeviceName(*shownDevice))
+                             : QString::fromStdString(deviceLogForId_->value));
+    if (selectedId && *selectedId != *deviceLogForId_) {
+        header += QStringLiteral(" (click Refresh Log to load selected device)");
+    }
+    deviceLogHeaderLabel_->setText(header);
+    QString text;
+    for (const std::string& line : deviceLogVm_.displayLines()) {
+        text += QString::fromStdString(line) + QLatin1Char('\n');
+    }
+    deviceLogView_->setPlainText(text);
 }
 
 void MainWindow::updateModuleDetailPane() {

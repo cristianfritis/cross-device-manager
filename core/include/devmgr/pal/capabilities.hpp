@@ -23,6 +23,7 @@ struct PlatformCapabilities {
     bool updateProviders = false;
     bool criticalityProbing = false;
     bool systemInfo = false;
+    bool kernelLog = false;
 };
 
 }  // namespace devmgr::pal

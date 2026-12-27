@@ -47,9 +47,12 @@ ProtectKernelModules=no
 
 ProtectHome=yes
 PrivateTmp=yes
-# No device nodes are ever opened; sysfs and netlink are unaffected by this.
+# Keep PrivateDevices=yes and expose only /dev/kmsg read-only for polkit-gated
+# device-correlated kernel log reads (diag-kmsg / S06).
 PrivateDevices=yes
-ProtectKernelLogs=yes
+BindReadOnlyPaths=/dev/kmsg
+DeviceAllow=/dev/kmsg r
+ProtectKernelLogs=no
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
@@ -67,9 +70,6 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service @module
 SystemCallErrorNumber=EPERM
 
-# Only libkmod's init_module/finit_module/delete_module need a capability.
-# Every write target is root-owned and owner-writable, so no CAP_DAC_*; the
-# daemon has no chown/chmod call, so no CAP_CHOWN/CAP_FOWNER; it mounts,
-# unshares, and kexecs nothing, so no CAP_SYS_ADMIN. See the audit's
-# "Capabilities" table for the per-capability reasoning.
-CapabilityBoundingSet=CAP_SYS_MODULE
+# CAP_SYS_MODULE for libkmod load/unload; CAP_SYSLOG for polkit-gated
+# /dev/kmsg reads on hosts with kernel.dmesg_restrict=1 (diag-kmsg / S06).
+CapabilityBoundingSet=CAP_SYS_MODULE CAP_SYSLOG

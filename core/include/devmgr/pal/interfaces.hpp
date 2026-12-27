@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "devmgr/core/kernel_log.hpp"
 #include "devmgr/core/models.hpp"
 #include "devmgr/core/result.hpp"
 #include "devmgr/core/snapshot_diff.hpp"
@@ -118,6 +119,17 @@ class ISystemInfo {
     virtual core::Result<Info> query() = 0;
 };
 
+class IKernelLog {
+   public:
+    virtual ~IKernelLog() = default;
+    // Read kernel log records correlated with `nativeId` (sysfs path on Linux).
+    // Returns Permission on EPERM/EACCES (dmesg_restrict=1) so ApplicationFacade
+    // can fall back to IPrivilegedChannel::readDeviceLogs; Unsupported when
+    // /dev/kmsg is absent or unsupported on the platform.
+    virtual core::Result<core::KernelLogReply> readDeviceLogs(
+        const std::string& nativeId, const core::KernelLogQuery& query) = 0;
+};
+
 class IPrivilegedChannel {
    public:
     virtual ~IPrivilegedChannel() = default;
@@ -145,6 +157,12 @@ class IPrivilegedChannel {
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) — two snapshot ids
     virtual core::Result<core::SnapshotDiff> snapshotDiff(const std::string& baseId,
                                                           const std::string& targetId) = 0;
+    // ApiVersion 5 (S06 / diag-kmsg). Polkit-gated kernel log read for a single
+    // validated device path. `interactive == true` allows a polkit prompt;
+    // `false` uses cached authorization only.
+    virtual core::Result<core::KernelLogReply> readDeviceLogs(const std::string& nativeId,
+                                                              const core::KernelLogQuery& query,
+                                                              bool interactive) = 0;
 };
 
 }  // namespace devmgr::pal

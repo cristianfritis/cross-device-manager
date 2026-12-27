@@ -74,6 +74,12 @@ class RefusingCriticalityProber final : public ICriticalityProber {
     core::Result<CriticalityFacts> probe() override;
 };
 
+class RefusingKernelLog final : public IKernelLog {
+   public:
+    core::Result<core::KernelLogReply> readDeviceLogs(const std::string& nativeId,
+                                                      const core::KernelLogQuery& query) override;
+};
+
 class RefusingPrivilegedChannel final : public IPrivilegedChannel {
    public:
     core::Result<void> setDeviceEnabled(const core::Device& device, bool enabled) override;
@@ -90,6 +96,9 @@ class RefusingPrivilegedChannel final : public IPrivilegedChannel {
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) — mirrors the interface
     core::Result<core::SnapshotDiff> snapshotDiff(const std::string& baseId,
                                                   const std::string& targetId) override;
+    core::Result<core::KernelLogReply> readDeviceLogs(const std::string& nativeId,
+                                                      const core::KernelLogQuery& query,
+                                                      bool interactive) override;
 };
 
 IDeviceEnumerator& refusingDeviceEnumerator();
@@ -98,6 +107,7 @@ IDeviceController& refusingDeviceController();
 IDriverManager& refusingDriverManager();
 IPrivilegedChannel& refusingPrivilegedChannel();
 ISystemInfo& refusingSystemInfo();
+IKernelLog& refusingKernelLog();
 ICriticalityProber& refusingCriticalityProber();
 
 }  // namespace devmgr::pal

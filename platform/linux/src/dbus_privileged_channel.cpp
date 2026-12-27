@@ -250,4 +250,56 @@ core::Result<void> DbusPrivilegedChannel::snapshotDelete(const std::string& id) 
     }
 }
 
+core::Result<core::KernelLogReply> DbusPrivilegedChannel::readDeviceLogs(
+    const std::string& nativeId, const core::KernelLogQuery& query, bool interactive) {
+    if (auto api = ensureApi(5); !api) return tl::unexpected(api.error());
+    try {
+        auto proxy = makeProxy(bus_);
+        std::vector<std::map<std::string, sdbus::Variant>> rawRecords;
+        std::map<std::string, sdbus::Variant> rawMeta;
+        proxy->callMethod("ReadDeviceLogs")
+            .onInterface(sdbus::InterfaceName{kInterfaceName})
+            .withArguments(nativeId, query.afterSeq, query.fromStart, query.limit, interactive)
+            .withTimeout(std::chrono::minutes(2))
+            .storeResultsTo(rawRecords, rawMeta);
+
+        core::KernelLogReply reply;
+        reply.records.reserve(rawRecords.size());
+        for (const auto& m : rawRecords) {
+            core::KernelLogRecord rec;
+            rec.seq = m.at("seq").get<std::uint64_t>();
+            rec.priority = m.at("priority").get<std::uint32_t>();
+            rec.facility = m.at("facility").get<std::uint32_t>();
+            rec.timestampUs = m.at("timestamp_us").get<std::uint64_t>();
+            rec.text = m.at("text").get<std::string>();
+            rec.deviceKey = m.at("device_key").get<std::string>();
+            reply.records.push_back(std::move(rec));
+        }
+
+        reply.meta.lost = rawMeta.at("lost").get<bool>();
+        reply.meta.truncated = rawMeta.at("truncated").get<bool>();
+        reply.meta.firstAvailableSeq = rawMeta.at("first_available_seq").get<std::uint64_t>();
+        reply.meta.keySetTruncated = rawMeta.at("key_set_truncated").get<bool>();
+        if (const auto it = rawMeta.find("next_seq"); it != rawMeta.end()) {
+            reply.meta.nextSeq = it->second.get<std::uint64_t>();
+        } else {
+            // Part A.4: next_seq may be omitted ONLY on an empty initial scan
+            // with truncated=false and first_available_seq=0.
+            const bool allowedEmptyInitial = query.fromStart && reply.records.empty() &&
+                                             !reply.meta.truncated &&
+                                             reply.meta.firstAvailableSeq == 0ULL;
+            if (!allowedEmptyInitial) {
+                return core::makeError(core::Error::Code::Io,
+                                       "malformed ReadDeviceLogs reply: missing required next_seq");
+            }
+        }
+        return reply;
+    } catch (const sdbus::Error& e) {
+        return tl::unexpected(coreErrorFor(std::string{e.getName()}, std::string{e.getMessage()}));
+    } catch (const std::exception& e) {
+        return core::makeError(core::Error::Code::Io,
+                               std::string{"malformed ReadDeviceLogs reply: "} + e.what());
+    }
+}
+
 }  // namespace devmgr::platform_linux

@@ -56,6 +56,17 @@ class FakePrivilegedChannel final : public pal::IPrivilegedChannel {
         snapshotCalls.push_back("diff:" + baseId + ":" + (targetId.empty() ? "live" : targetId));
         return nextDiff;
     }
+    core::Result<core::KernelLogReply> readDeviceLogs(const std::string& nativeId,
+                                                      const core::KernelLogQuery& query,
+                                                      bool interactive) override {
+        logCalls.push_back({nativeId, query, interactive});
+        return nextKernelLog;
+    }
+    struct LogCall {
+        std::string nativeId;
+        core::KernelLogQuery query;
+        bool interactive = true;
+    };
     struct Call {
         std::string nativeId;
         bool enabled;
@@ -63,6 +74,7 @@ class FakePrivilegedChannel final : public pal::IPrivilegedChannel {
     std::vector<Call> calls;
     std::vector<std::string> moduleCalls;
     std::vector<std::string> snapshotCalls;
+    std::vector<LogCall> logCalls;
     // Counter, not a vector entry: snapshotList runs on facade worker threads
     // (refreshSnapshots), so recording must be data-race-free.
     std::atomic<int> listCalls{0};
@@ -73,6 +85,7 @@ class FakePrivilegedChannel final : public pal::IPrivilegedChannel {
     core::Result<std::string> nextCreate = std::string{"fake-snapshot-id"};
     core::Result<core::RestoreOutcome> nextRestore = core::RestoreOutcome{};
     core::Result<core::SnapshotDiff> nextDiff = core::SnapshotDiff{};
+    core::Result<core::KernelLogReply> nextKernelLog = core::KernelLogReply{};
 };
 
 }  // namespace devmgr::test

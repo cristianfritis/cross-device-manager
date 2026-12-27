@@ -5,6 +5,7 @@
 
 #include "devmgr/pal/capabilities.hpp"
 #include "devmgr/pal/interfaces.hpp"
+#include "devmgr/pal/refusing_backends.hpp"
 
 namespace devmgr::cli {
 
@@ -29,6 +30,7 @@ struct Context {
     pal::IPrivilegedChannel& channel;
     pal::IDeviceEnumerator& enumerator;
     pal::PlatformCapabilities capabilities;
+    pal::IKernelLog& kernelLog = pal::refusingKernelLog();
 };
 
 // Runs one CLI invocation. `args` are the tokens after argv[0] (i.e. starting

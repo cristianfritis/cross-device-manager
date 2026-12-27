@@ -6,6 +6,7 @@ add_library(devmgr_app STATIC
     src/modules_vm.cpp
     src/device_list_vm.cpp
     src/device_detail_vm.cpp
+    src/device_log_vm.cpp
     src/hotplug_service.cpp
     src/status_line_vm.cpp
     src/updates_vm.cpp

@@ -13,6 +13,8 @@
 #include "devmgr/daemon/entry_json.hpp"
 #include "devmgr/daemon/request_validation.hpp"
 #include "devmgr/daemon/sysfs_device_probe.hpp"
+#include "devmgr/pal/refusing_backends.hpp"
+#include "devmgr/platform/linux/udev_field_mapping.hpp"
 #include "devmgr/services/critical_device_guard.hpp"
 #include "devmgr/services/device_key.hpp"
 
@@ -58,7 +60,8 @@ RequestProcessor::RequestProcessor(pal::IDeviceController& controller,
                                    pal::ICriticalityProber& prober, IAuthority& authority,
                                    pal::IDriverManager& drivers, pal::IDeviceEnumerator& enumerator,
                                    StateStore& store, SnapshotService& snapshots,
-                                   std::mutex& applyMutex, std::string sysfsRoot)
+                                   std::mutex& applyMutex, std::string sysfsRoot,
+                                   pal::IKernelLog* kernelLog)
     : controller_(controller),
       prober_(prober),
       authority_(authority),
@@ -67,7 +70,8 @@ RequestProcessor::RequestProcessor(pal::IDeviceController& controller,
       store_(store),
       snapshots_(snapshots),
       applyMutex_(applyMutex),
-      sysfsRoot_(std::move(sysfsRoot)) {}
+      sysfsRoot_(std::move(sysfsRoot)),
+      kernelLog_(kernelLog) {}
 
 core::Result<void> RequestProcessor::snapshotBefore(const char* verb, const std::string& subject) {
     auto snap = snapshots_.create(core::SnapshotTrigger::Auto,
@@ -94,13 +98,68 @@ core::Result<std::string> RequestProcessor::canonicalContained(const std::string
     return canonical.string();
 }
 
+core::Result<std::string> RequestProcessor::canonicalLogDevicePath(
+    const std::string& sysfsPath) const {
+    std::error_code ec;
+    const fs::path canonical = fs::weakly_canonical(fs::path(sysfsPath), ec);
+    if (ec || !fs::is_directory(canonical, ec)) {
+        return core::makeError(core::Error::Code::NotFound,
+                               "device no longer present: " + sysfsPath);
+    }
+    const fs::path sysRoot = fs::weakly_canonical(fs::path(sysfsRoot_), ec);
+    if (ec) return core::makeError(core::Error::Code::NotFound, "cannot resolve sysfs root");
+
+    // B3 strict containment: strictly under <sysfs>/devices (not <sysfs>/devices itself).
+    const fs::path devicesRoot = sysRoot / "devices";
+    const fs::path rel = canonical.lexically_relative(devicesRoot);
+    if (rel.empty() || rel == "." || rel.native().starts_with("..")) {
+        return core::makeError(core::Error::Code::NotFound,
+                               "path not under sysfs devices tree: " + sysfsPath);
+    }
+    // Reject anything under <sysfs>/devices/virtual/.
+    const auto firstSegment = *rel.begin();
+    if (firstSegment == "virtual") {
+        return core::makeError(core::Error::Code::NotFound,
+                               "virtual sysfs device not eligible for kernel log: " + sysfsPath);
+    }
+
+    // Require `subsystem` symlink to resolve strictly to <sysfs>/bus/<allowlisted>.
+    const fs::path subsysLink = canonical / "subsystem";
+    if (!fs::is_symlink(subsysLink, ec)) {
+        return core::makeError(core::Error::Code::NotFound,
+                               "device has no subsystem link: " + sysfsPath);
+    }
+    const fs::path subsysTarget = fs::weakly_canonical(subsysLink, ec);
+    if (ec) {
+        return core::makeError(core::Error::Code::NotFound,
+                               "unresolvable subsystem link: " + sysfsPath);
+    }
+    const fs::path busRoot = sysRoot / "bus";
+    const fs::path busRel = subsysTarget.lexically_relative(busRoot);
+    // Must be a single path component directly under <sysfs>/bus/<name>.
+    if (busRel.empty() || busRel == "." || busRel.native().starts_with("..") ||
+        busRel.has_parent_path()) {
+        return core::makeError(core::Error::Code::NotFound,
+                               "device subsystem is not a bus: " + sysfsPath);
+    }
+    const std::string busName = busRel.string();
+    const bool allowlisted = std::ranges::any_of(platform_linux::kSubsystems,
+                                                 [&](std::string_view s) { return s == busName; });
+    if (!allowlisted) {
+        return core::makeError(core::Error::Code::NotFound,
+                               "device bus not allowlisted for kernel log: " + busName);
+    }
+    return canonical.string();
+}
+
 core::Result<void> RequestProcessor::ensureStateHealthy() const {
     if (store_.isDegraded()) return tl::unexpected(store_.degradedError());
     return {};
 }
 
-core::Result<void> RequestProcessor::authorize(const CallerId& caller, const char* action) {
-    auto authorized = authority_.checkAuthorized(caller, action);
+core::Result<void> RequestProcessor::authorize(const CallerId& caller, const char* action,
+                                               bool interactive) {
+    auto authorized = authority_.checkAuthorized(caller, action, interactive);
     if (!authorized) return tl::unexpected(authorized.error());
     if (!*authorized) return core::makeError(core::Error::Code::Permission, "authorization denied");
     return {};
@@ -387,6 +446,24 @@ core::Result<void> RequestProcessor::snapshotDelete(const CallerId& caller, cons
     const std::scoped_lock lock(applyMutex_);
     if (auto ok = ensureStateHealthy(); !ok) return ok;
     return snapshots_.remove(id);
+}
+
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters) — CallerId aliases std::string
+core::Result<core::KernelLogReply> RequestProcessor::readDeviceLogs(
+    const CallerId& caller, const std::string& sysfsPath, const core::KernelLogQuery& query,
+    bool interactive) {
+    if (auto v = validation::caller(caller); !v) return tl::unexpected(v.error());
+    if (auto v = validation::sysfsPath(sysfsPath); !v) return tl::unexpected(v.error());
+    if (query.limit == 0U) {
+        return core::makeError(core::Error::Code::InvalidArgs, "limit must be between 1 and 1000");
+    }
+    auto canonical = canonicalLogDevicePath(sysfsPath);
+    if (!canonical) return tl::unexpected(canonical.error());
+    if (auto auth = authorize(caller, kActionReadKernelLog, interactive); !auth) {
+        return tl::unexpected(auth.error());
+    }
+    pal::IKernelLog& reader = kernelLog_ != nullptr ? *kernelLog_ : pal::refusingKernelLog();
+    return reader.readDeviceLogs(*canonical, query);
 }
 
 }  // namespace devmgr::daemon

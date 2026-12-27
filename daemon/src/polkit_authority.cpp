@@ -18,7 +18,7 @@ constexpr std::uint32_t kAllowUserInteraction = 1;  // may block for ~minutes
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): CallerId aliases std::string
 core::Result<bool> PolkitAuthority::checkAuthorized(const CallerId& caller,
-                                                    const std::string& actionId) {
+                                                    const std::string& actionId, bool interactive) {
     using Subject = sdbus::Struct<std::string, std::map<std::string, sdbus::Variant>>;
     using CheckResult = sdbus::Struct<bool, bool, std::map<std::string, std::string>>;
     try {
@@ -28,10 +28,11 @@ core::Result<bool> PolkitAuthority::checkAuthorized(const CallerId& caller,
                                         sdbus::ObjectPath{"/org/freedesktop/PolicyKit1/Authority"});
         const Subject subject{"system-bus-name", {{"name", sdbus::Variant{caller}}}};
         const std::map<std::string, std::string> details;
+        const std::uint32_t flags = interactive ? kAllowUserInteraction : 0U;
         CheckResult result;
         proxy->callMethod("CheckAuthorization")
             .onInterface(sdbus::InterfaceName{"org.freedesktop.PolicyKit1.Authority"})
-            .withArguments(subject, actionId, details, kAllowUserInteraction, std::string{})
+            .withArguments(subject, actionId, details, flags, std::string{})
             .withTimeout(kPolkitCallTimeout)
             .storeResultsTo(result);
         return std::get<0>(result);

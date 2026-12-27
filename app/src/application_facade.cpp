@@ -595,4 +595,36 @@ void ApplicationFacade::erasePendingNotIn(
     }
 }
 
+core::Result<core::KernelLogReply> ApplicationFacade::readDeviceLogsSync(
+    const core::DeviceId& id, const core::KernelLogQuery& query, bool interactive) {
+    if (!capabilities_.kernelLog || kernelLog_ == nullptr) {
+        return core::makeError(core::Error::Code::Unsupported,
+                               "kernel logs are not supported on this platform");
+    }
+    const auto device = service_.findById(id);
+    if (!device || device->nativeId.empty()) {
+        return core::makeError(core::Error::Code::NotFound, "device not found: " + id.value);
+    }
+
+    auto direct = kernelLog_->readDeviceLogs(device->nativeId, query);
+    if (direct || direct.error().code != core::Error::Code::Permission) {
+        return direct;
+    }
+
+    // EPERM/EACCES on direct /dev/kmsg (dmesg_restrict=1): fall back to
+    // devmgrd through the privileged channel with the caller's interactive flag.
+    if (!capabilities_.privilegedChannel || channel_ == nullptr) {
+        return direct;
+    }
+    auto viaDaemon = channel_->readDeviceLogs(device->nativeId, query, interactive);
+    if (viaDaemon) observeDaemonReachable();
+    return viaDaemon;
+}
+
+std::future<core::Result<core::KernelLogReply>> ApplicationFacade::deviceLog(
+    const core::DeviceId& id, const core::KernelLogQuery& query, bool interactive) {
+    return scheduler_.submit(
+        [this, id, query, interactive] { return readDeviceLogsSync(id, query, interactive); });
+}
+
 }  // namespace devmgr::app

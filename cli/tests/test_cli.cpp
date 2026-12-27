@@ -103,6 +103,20 @@ class FakeChannel final : public devmgr::pal::IPrivilegedChannel {
         override {
         return std::vector<devmgr::core::DisabledDeviceEntry>{};
     }
+    devmgr::core::Result<devmgr::core::KernelLogReply> readDeviceLogs(
+        const std::string& path, const devmgr::core::KernelLogQuery& query,
+        bool interactive) override {
+        logPaths.push_back(path);
+        logQueries.push_back(query);
+        logInteractiveFlags.push_back(interactive);
+        if (logError) return tl::unexpected(*logError);
+        return logReply;
+    }
+    std::optional<Error> logError;
+    devmgr::core::KernelLogReply logReply;
+    std::vector<std::string> logPaths;
+    std::vector<devmgr::core::KernelLogQuery> logQueries;
+    std::vector<bool> logInteractiveFlags;
 };
 
 // Convenience: run the CLI and capture streams + exit code.
@@ -621,6 +635,11 @@ class CountingChannel final : public devmgr::pal::IPrivilegedChannel {
         ++calls;
         return {};
     }
+    devmgr::core::Result<devmgr::core::KernelLogReply> readDeviceLogs(
+        const std::string&, const devmgr::core::KernelLogQuery&, bool) override {
+        ++calls;
+        return devmgr::core::KernelLogReply{};
+    }
 };
 
 // A scriptable enumerator: either a device list or a failure, so "the query
@@ -1092,4 +1111,114 @@ TEST(CliShowDiagnostics, PrintsPcieIommuProblemAndJsonDiagnostics) {
     ASSERT_TRUE(parsed.contains("diagnostics"));
     EXPECT_EQ(parsed["diagnostics"]["problem"]["code"], 43);
     EXPECT_EQ(parsed["diagnostics"]["iommuGroup"]["groupId"], 7);
+}
+
+TEST(CliDevicesLog, DirectReadPermissionFallbackJsonAndUnsupportedPlatform) {
+    struct StubKernelLog final : devmgr::pal::IKernelLog {
+        int calls = 0;
+        devmgr::core::KernelLogQuery lastQuery;
+        devmgr::core::Result<devmgr::core::KernelLogReply> next = devmgr::core::KernelLogReply{};
+        devmgr::core::Result<devmgr::core::KernelLogReply> readDeviceLogs(
+            const std::string&, const devmgr::core::KernelLogQuery& q) override {
+            ++calls;
+            lastQuery = q;
+            return next;
+        }
+    };
+
+    FakeChannel ch;
+    FakeEnumerator enumerator;
+    enumerator.devices = {mouse()};
+    StubKernelLog klog;
+
+    // 1. Direct read succeeds without touching channel.
+    {
+        devmgr::core::KernelLogReply r;
+        devmgr::core::KernelLogRecord rec;
+        rec.seq = 120;
+        rec.priority = 6;
+        rec.timestampUs = 2500000;
+        rec.text = "usb connected";
+        rec.deviceKey = "+usb:1-2";
+        r.records.push_back(rec);
+        r.meta.nextSeq = 120;
+        klog.next = r;
+
+        std::ostringstream out;
+        std::ostringstream err;
+        const cli::Context ctx{.channel = ch,
+                               .enumerator = enumerator,
+                               .capabilities = {.deviceEnumeration = true,
+                                                .privilegedChannel = true,
+                                                .kernelLog = true},
+                               .kernelLog = klog};
+        const int code = cli::run(ctx, {"devices", "log", "dev-1", "--limit", "50"}, out, err);
+        EXPECT_EQ(code, cli::kOk) << err.str();
+        EXPECT_NE(out.str().find("usb connected"), std::string::npos);
+        EXPECT_NE(out.str().find("Next cursor: 120"), std::string::npos);
+        EXPECT_EQ(klog.lastQuery.limit, 50U);
+        EXPECT_TRUE(klog.lastQuery.fromStart);
+        EXPECT_TRUE(ch.logPaths.empty());
+    }
+
+    // 2. Permission error falls back to privileged channel with interactive=true, and --json works.
+    {
+        klog.next = devmgr::core::makeError(Error::Code::Permission, "EPERM");
+        devmgr::core::KernelLogReply daemonReply;
+        devmgr::core::KernelLogRecord rec;
+        rec.seq = 125;
+        rec.priority = 4;
+        rec.text = "from daemon";
+        rec.deviceKey = "+usb:1-2";
+        daemonReply.records.push_back(rec);
+        daemonReply.meta.nextSeq = 125;
+        ch.logReply = daemonReply;
+
+        std::ostringstream out;
+        std::ostringstream err;
+        const cli::Context ctx{.channel = ch,
+                               .enumerator = enumerator,
+                               .capabilities = {.deviceEnumeration = true,
+                                                .privilegedChannel = true,
+                                                .kernelLog = true},
+                               .kernelLog = klog};
+        const int code =
+            cli::run(ctx, {"devices", "log", "dev-1", "--after", "120", "--json"}, out, err);
+        EXPECT_EQ(code, cli::kOk) << err.str();
+        ASSERT_EQ(ch.logPaths.size(), 1U);
+        EXPECT_EQ(ch.logPaths[0], "/sys/devices/pci0000:00/usb1/1-2");
+        EXPECT_FALSE(ch.logQueries[0].fromStart);
+        EXPECT_EQ(ch.logQueries[0].afterSeq, 120ULL);
+        EXPECT_TRUE(ch.logInteractiveFlags[0]);
+
+        const auto parsed = nlohmann::json::parse(out.str());
+        ASSERT_EQ(parsed["records"].size(), 1U);
+        EXPECT_EQ(parsed["records"][0]["text"], "from daemon");
+        EXPECT_EQ(parsed["meta"]["next_seq"], 125ULL);
+    }
+
+    // 3. Unsupported platform refuses cleanly without touching klog or channel.
+    {
+        std::ostringstream out;
+        std::ostringstream err;
+        const cli::Context ctx{.channel = ch,
+                               .enumerator = enumerator,
+                               .capabilities = {.deviceEnumeration = true, .kernelLog = false},
+                               .kernelLog = klog};
+        const int code = cli::run(ctx, {"devices", "log", "dev-1"}, out, err);
+        EXPECT_EQ(code, cli::kFailed);
+        EXPECT_NE(err.str().find("not available on this platform"), std::string::npos);
+    }
+
+    // 4. --limit 0 is a usage error.
+    {
+        std::ostringstream out;
+        std::ostringstream err;
+        const cli::Context ctx{.channel = ch,
+                               .enumerator = enumerator,
+                               .capabilities = {.deviceEnumeration = true, .kernelLog = true},
+                               .kernelLog = klog};
+        const int code = cli::run(ctx, {"devices", "log", "dev-1", "--limit", "0"}, out, err);
+        EXPECT_EQ(code, cli::kUsage);
+    }
 }

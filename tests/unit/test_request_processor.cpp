@@ -28,13 +28,16 @@ namespace {
 class RecordingAuthority final : public devmgr::daemon::IAuthority {
    public:
     devmgr::core::Result<bool> checkAuthorized(const devmgr::daemon::CallerId& caller,
-                                               const std::string& actionId) override {
+                                               const std::string& actionId,
+                                               bool interactive = true) override {
         actions.push_back(actionId);
         callers.push_back(caller);
+        interactiveFlags.push_back(interactive);
         return answer;
     }
     std::vector<std::string> actions;
     std::vector<devmgr::daemon::CallerId> callers;
+    std::vector<bool> interactiveFlags;
     devmgr::core::Result<bool> answer = true;
 };
 
@@ -792,7 +795,8 @@ TEST_F(RequestProcessorTest, GuardRechecksAfterAuthorizationToCloseHotplugToctou
         MutatingAuthority(StubProber& p, std::string path)
             : prober(p), targetPath(std::move(path)) {}
         devmgr::core::Result<bool> checkAuthorized(const devmgr::daemon::CallerId&,
-                                                   const std::string&) override {
+                                                   const std::string&,
+                                                   bool /*interactive*/ = true) override {
             prober.next = devmgr::pal::CriticalityFacts{
                 .mountedStoragePaths = {targetPath + "/host0/block/sdb1"}};
             return true;
@@ -809,4 +813,90 @@ TEST_F(RequestProcessorTest, GuardRechecksAfterAuthorizationToCloseHotplugToctou
     EXPECT_NE(res.error().message.find("mounted filesystem"), std::string::npos);
     EXPECT_EQ(prober_.probes, 2);
     EXPECT_TRUE(pal_.setEnabledCalls.empty());
+}
+
+TEST_F(RequestProcessorTest, ReadDeviceLogsEnforcesB3PathCheckAndInteractiveFlag) {
+    struct StubKernelLog final : pal::IKernelLog {
+        core::Result<core::KernelLogReply> readDeviceLogs(
+            const std::string& path, const core::KernelLogQuery& query) override {
+            calls.emplace_back(path, query);
+            core::KernelLogReply reply;
+            core::KernelLogRecord rec;
+            rec.seq = 77;
+            rec.priority = 6;
+            rec.text = "probe ok";
+            rec.deviceKey = "+pci:0000:00:14.0";
+            reply.records.push_back(std::move(rec));
+            reply.meta.nextSeq = 77;
+            return reply;
+        }
+        std::vector<std::pair<std::string, core::KernelLogQuery>> calls;
+    };
+
+    StubKernelLog klog;
+    daemon::RequestProcessor p(pal_, prober_, authority_, pal_, pal_, *store_, *snapshots_, mutex_,
+                               root_.string(), &klog);
+
+    // Valid allowlisted PCI device under <sysfs>/devices/... with subsystem -> <sysfs>/bus/pci.
+    const fs::path pciDev = root_ / "devices/pci0000:00/0000:00:14.0";
+    fs::create_directories(pciDev);
+    fs::create_directories(root_ / "bus/pci");
+    fs::create_directory_symlink(root_ / "bus/pci", pciDev / "subsystem");
+
+    // 1. Valid read with interactive=true and interactive=false passes through to authority.
+    const auto ok1 = p.readDeviceLogs(":1.42", pciDev.string(), core::KernelLogQuery{}, true);
+    ASSERT_TRUE(ok1.has_value()) << ok1.error().message;
+    ASSERT_EQ(ok1->records.size(), 1U);
+    ASSERT_EQ(authority_.actions.size(), 1U);
+    EXPECT_EQ(authority_.actions[0], daemon::kActionReadKernelLog);
+    ASSERT_EQ(authority_.interactiveFlags.size(), 1U);
+    EXPECT_TRUE(authority_.interactiveFlags[0]);
+
+    const auto ok2 = p.readDeviceLogs(":1.42", pciDev.string(), core::KernelLogQuery{}, false);
+    ASSERT_TRUE(ok2.has_value());
+    ASSERT_EQ(authority_.interactiveFlags.size(), 2U);
+    EXPECT_FALSE(authority_.interactiveFlags[1]);
+
+    // 2. limit == 0 is InvalidArgs before authorization.
+    authority_.actions.clear();
+    const auto badLimit = p.readDeviceLogs(
+        ":1.42", pciDev.string(), core::KernelLogQuery{.fromStart = true, .limit = 0}, true);
+    ASSERT_FALSE(badLimit.has_value());
+    EXPECT_EQ(badLimit.error().code, Error::Code::InvalidArgs);
+    EXPECT_TRUE(authority_.actions.empty());
+
+    // 3. B3 rejections: /sys/devices root, virtual/, class/ symlink, missing subsystem, unknown
+    // bus.
+    const fs::path virtDev = root_ / "devices/virtual/net/lo";
+    fs::create_directories(virtDev);
+    fs::create_directory_symlink(root_ / "bus/pci", virtDev / "subsystem");
+
+    const fs::path classDev = root_ / "devices/pci0000:00/net0";
+    fs::create_directories(classDev);
+    fs::create_directories(root_ / "class/net");
+    fs::create_directory_symlink(root_ / "class/net", classDev / "subsystem");
+
+    const fs::path noSubsysDev = root_ / "devices/pci0000:00/plain";
+    fs::create_directories(noSubsysDev);
+
+    const fs::path badBusDev = root_ / "devices/pci0000:00/i2c0";
+    fs::create_directories(badBusDev);
+    fs::create_directories(root_ / "bus/i2c");
+    fs::create_directory_symlink(root_ / "bus/i2c", badBusDev / "subsystem");
+
+    for (const fs::path& rejected :
+         {root_ / "devices", virtDev, classDev, noSubsysDev, badBusDev}) {
+        const auto res = p.readDeviceLogs(":1.42", rejected.string(), core::KernelLogQuery{}, true);
+        ASSERT_FALSE(res.has_value()) << rejected;
+        EXPECT_EQ(res.error().code, Error::Code::NotFound) << rejected;
+    }
+    EXPECT_TRUE(authority_.actions.empty());
+
+    // 4. Polkit refusal returns Permission without reading /dev/kmsg.
+    authority_.answer = false;
+    klog.calls.clear();
+    const auto denied = p.readDeviceLogs(":1.42", pciDev.string(), core::KernelLogQuery{}, true);
+    ASSERT_FALSE(denied.has_value());
+    EXPECT_EQ(denied.error().code, Error::Code::Permission);
+    EXPECT_TRUE(klog.calls.empty());
 }

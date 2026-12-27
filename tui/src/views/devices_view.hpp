@@ -61,6 +61,8 @@ struct DevicesView {
     std::string viewLabel = "Bus";
     // Optional count/search match summary (e.g. "48 devices" or "6 of 48 matching").
     std::string countSummary;
+    // Advertise L=log in the legend only when the platform supports kernel logs.
+    bool kernelLogSupported = false;
 };
 ftxui::Element renderDevicesView(DevicesView view, const Theme& theme);
 

@@ -10,6 +10,7 @@
 #include "devmgr/app/application_facade.hpp"
 #include "devmgr/app/device_detail_vm.hpp"
 #include "devmgr/app/device_list_vm.hpp"
+#include "devmgr/app/device_log_vm.hpp"
 #include "devmgr/app/modules_vm.hpp"
 #include "devmgr/app/snapshots_vm.hpp"
 #include "devmgr/app/status_line_vm.hpp"
@@ -82,6 +83,10 @@ class MainWindow final : public QMainWindow {
     // Test accessors (offscreen tests drive/inspect the real widgets).
     QTreeView* listView() const { return listView_; }
     QTreeWidget* detailTree() const { return detailTree_; }
+    QStackedWidget* devicesDetailStack() const { return devicesDetailStack_; }
+    QToolButton* deviceLogButton() const { return deviceLogButton_; }
+    QToolButton* refreshDeviceLogButton() const { return refreshDeviceLogButton_; }
+    QTextEdit* deviceLogView() const { return deviceLogView_; }
     QLineEdit* filterEdit() const { return filterEdit_; }
     QComboBox* viewCombo() const { return viewCombo_; }
     QLabel* devicesCountLabel() const { return devicesCountLabel_; }
@@ -152,6 +157,7 @@ class MainWindow final : public QMainWindow {
     void updateDevicesCountLabel();
     void updateModulesCountLabel();
     void updateDetailPane();
+    void updateDeviceLogPane();
     void updateModuleDetailPane();
     void updateUpdatesDetailPane();
     void updateSnapshotsDetailPane();
@@ -217,6 +223,7 @@ class MainWindow final : public QMainWindow {
     app::ModulesVM& modulesVm_;
     app::UpdatesVM& updatesVm_;
     app::SnapshotsVM& snapshotsVm_;
+    app::DeviceLogVM deviceLogVm_;
     runtime::EventBus& bus_;
     Actions actions_;
     QToolBar* toolbar_ = nullptr;       // one stable toolbar; contents follow the tab
@@ -227,6 +234,14 @@ class MainWindow final : public QMainWindow {
     QLabel* devicesCountLabel_ = nullptr;
     DetailPanel devicesDetail_;
     QTreeWidget* detailTree_ = nullptr;
+    QWidget* deviceLogBar_ = nullptr;
+    QToolButton* deviceLogButton_ = nullptr;
+    QToolButton* refreshDeviceLogButton_ = nullptr;
+    QLabel* deviceLogHeaderLabel_ = nullptr;
+    QTextEdit* deviceLogView_ = nullptr;
+    QStackedWidget* devicesDetailStack_ = nullptr;
+    bool deviceLogOpen_ = false;
+    std::optional<core::DeviceId> deviceLogForId_;
     QAction* refreshAction_ = nullptr;
     QAction* toggleAction_ = nullptr;
     ModuleListModel* moduleModel_ = nullptr;  // Qt-parented to this window

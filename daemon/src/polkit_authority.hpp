@@ -12,8 +12,8 @@ namespace devmgr::daemon {
 // block their connection.
 class PolkitAuthority final : public IAuthority {
    public:
-    core::Result<bool> checkAuthorized(const CallerId& caller,
-                                       const std::string& actionId) override;
+    core::Result<bool> checkAuthorized(const CallerId& caller, const std::string& actionId,
+                                       bool interactive = true) override;
 };
 
 }  // namespace devmgr::daemon

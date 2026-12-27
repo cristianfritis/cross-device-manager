@@ -22,6 +22,7 @@
 #include "devmgr/app/application_facade.hpp"
 #include "devmgr/app/device_detail_vm.hpp"
 #include "devmgr/app/device_list_vm.hpp"
+#include "devmgr/app/device_log_vm.hpp"
 #include "devmgr/app/device_service.hpp"
 #include "devmgr/app/hotplug_service.hpp"
 #include "devmgr/app/modules_vm.hpp"
@@ -103,6 +104,7 @@ int runTuiApp(bool selfTest, const Theme& theme) {
     app::ModulesVM modulesVm(facade, bus, scheduler, dispatcher);
     app::UpdatesVM updatesVm(facade, bus, dispatcher);
     app::SnapshotsVM snapshotsVm(facade, bus, dispatcher);
+    app::DeviceLogVM deviceLogVm(facade, dispatcher);
 
     // Keep every refresh future alive so we can wait on them before teardown
     // (see the note after screen.Loop()).
@@ -251,8 +253,25 @@ int runTuiApp(bool selfTest, const Theme& theme) {
     std::optional<core::DeviceId> detailForId;
     app::DetailDocument detailDoc;
     bool detailDirty = true;
+    bool deviceLogView = false;
+    std::optional<core::DeviceId> deviceLogForId;
 
     auto detailRenderer = Renderer([&] {
+        if (deviceLogView && deviceLogForId) {
+            const auto shown = facade.findById(*deviceLogForId);
+            const std::string title =
+                "Kernel log — " +
+                (shown ? core::displayDeviceName(*shown) : deviceLogForId->value) +
+                "  (L=close, r=refresh)";
+            Elements els;
+            els.push_back(render::elidedText(title, theme) | bold);
+            els.push_back(render::hsep(theme));
+            els.push_back(views::renderWrappedLines(
+                deviceLogVm.displayLines(),
+                {.scrollOffset = deviceDetailScroll, .interiorWidth = detailInteriorWidth(0)},
+                theme));
+            return vbox(std::move(els)) | flex;
+        }
         const auto id = listVm.selectedDeviceId();
         if (detailDirty || id != detailForId) {
             if (id != detailForId) deviceDetailScroll = 0;
@@ -681,7 +700,8 @@ int runTuiApp(bool selfTest, const Theme& theme) {
              .showDiagnostics = showDiagnostics,
              .terminalWidth = term.dimx,
              .viewLabel = std::string(core::displayDeviceView(listVm.view())),
-             .countSummary = listVm.countSummary()},
+             .countSummary = listVm.countSummary(),
+             .kernelLogSupported = facade.capabilities().kernelLog},
             theme);
     });
 
@@ -811,8 +831,11 @@ int runTuiApp(bool selfTest, const Theme& theme) {
                                              : activeTab == 1 ? modDetailDoc
                                              : activeTab == 2 ? updDetailDoc
                                                               : snapDetailDoc;
-            const int total = static_cast<int>(
-                views::layoutDetailDocument(doc, detailInteriorWidth(activeTab)).size());
+            const int total =
+                (activeTab == 0 && deviceLogView)
+                    ? static_cast<int>(deviceLogVm.displayLines().size())
+                    : static_cast<int>(
+                          views::layoutDetailDocument(doc, detailInteriorWidth(activeTab)).size());
             const int viewH = std::max(1, detailViewportHeight(activeTab) - 1);
             if (toStart) {
                 scroll = 0;
@@ -909,6 +932,12 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         }
         if (event == Event::Escape && showDiagnostics) {
             showDiagnostics = false;  // closes the reveal instead of quitting
+            return true;
+        }
+        if (event == Event::Escape && activeTab == 0 && deviceLogView) {
+            deviceLogView = false;
+            deviceDetailScroll = 0;
+            detailDirty = true;
             return true;
         }
         if (event == Event::Character('m')) {
@@ -1174,7 +1203,35 @@ int runTuiApp(bool selfTest, const Theme& theme) {
                                      .buffer = prefill};
             return true;
         }
+        if (event == Event::Character('L') && facade.capabilities().kernelLog) {
+            if (deviceLogView) {
+                deviceLogView = false;
+                deviceDetailScroll = 0;
+                detailDirty = true;
+                return true;
+            }
+            const auto id = listVm.selectedDeviceId();
+            if (!id) {
+                bus.publish(core::TaskCompletedEvent{
+                    .taskId = "guard",
+                    .ok = false,
+                    .message = "cannot open kernel log: no device selected"});
+                return true;
+            }
+            deviceLogView = true;
+            deviceLogForId = *id;
+            deviceDetailScroll = 0;
+            deviceLogVm.loadOrRefresh(*id);
+            return true;
+        }
         if (event == Event::Character('r')) {
+            if (deviceLogView && facade.capabilities().kernelLog) {
+                if (const auto id = listVm.selectedDeviceId()) {
+                    deviceLogForId = *id;
+                    deviceLogVm.loadOrRefresh(*id);
+                }
+                return true;
+            }
             // Drop already-completed refreshes so `pending` stays bounded over
             // a long session instead of growing by one future per keypress.
             prunePending();

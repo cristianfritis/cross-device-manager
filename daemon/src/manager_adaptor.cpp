@@ -115,6 +115,38 @@ ManagerAdaptor::ManagerAdaptor(sdbus::IConnection& connection, RequestProcessor&
                 .implementedAs([this, sender](const std::string& id) {
                     throwIfFailed(processor_.snapshotDelete(sender(), id));
                 }),
+            // ApiVersion 5 (S06 / diag-kmsg): device-correlated kernel log read.
+            sdbus::registerMethod("ReadDeviceLogs")
+                .withInputParamNames("sysfs_path", "after_seq", "from_start", "limit",
+                                     "interactive")
+                .withOutputParamNames("records", "meta")
+                .implementedAs([this, sender](const std::string& path, const std::uint64_t afterSeq,
+                                              const bool fromStart, const std::uint32_t limit,
+                                              const bool interactive) {
+                    const core::KernelLogQuery query{
+                        .afterSeq = afterSeq, .fromStart = fromStart, .limit = limit};
+                    const auto reply =
+                        valueOrThrow(processor_.readDeviceLogs(sender(), path, query, interactive));
+                    std::vector<std::map<std::string, sdbus::Variant>> records;
+                    records.reserve(reply.records.size());
+                    for (const auto& r : reply.records) {
+                        records.push_back({{"seq", sdbus::Variant(r.seq)},
+                                           {"priority", sdbus::Variant(r.priority)},
+                                           {"facility", sdbus::Variant(r.facility)},
+                                           {"timestamp_us", sdbus::Variant(r.timestampUs)},
+                                           {"text", sdbus::Variant(r.text)},
+                                           {"device_key", sdbus::Variant(r.deviceKey)}});
+                    }
+                    std::map<std::string, sdbus::Variant> meta{
+                        {"lost", sdbus::Variant(reply.meta.lost)},
+                        {"truncated", sdbus::Variant(reply.meta.truncated)},
+                        {"first_available_seq", sdbus::Variant(reply.meta.firstAvailableSeq)},
+                        {"key_set_truncated", sdbus::Variant(reply.meta.keySetTruncated)}};
+                    if (reply.meta.nextSeq.has_value()) {
+                        meta.emplace("next_seq", sdbus::Variant(*reply.meta.nextSeq));
+                    }
+                    return std::tuple{std::move(records), std::move(meta)};
+                }),
             sdbus::registerProperty("ApiVersion").withGetter([] {
                 return platform_linux::kApiVersion;
             }))
