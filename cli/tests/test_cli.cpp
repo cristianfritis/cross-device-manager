@@ -547,7 +547,7 @@ TEST(CliRestorePreview, PrintsChangeAndNoteWithoutRestoring) {
     ASSERT_TRUE(ch.diffedTarget.has_value());  // previewed against live state
     EXPECT_EQ(*ch.diffedTarget, "");
     EXPECT_NE(r.out.find("Restore preview for " + id64("dead0").substr(0, 12)), std::string::npos);
-    EXPECT_NE(r.out.find("Differences (snapshot -> current state):"), std::string::npos);
+    EXPECT_NE(r.out.find("Changes (current state -> after restore):"), std::string::npos);
     EXPECT_NE(r.out.find("Convergence may be partial"), std::string::npos);
 }
 

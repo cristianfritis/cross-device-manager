@@ -371,10 +371,10 @@ TEST_F(SnapshotsVmTest, PreviewReportsLoadingThenTheDiffAgainstLiveState) {
         for (const auto& l : lines) s += l + "\n";
         return s;
     }();
-    EXPECT_NE(joined.find("Differences (snapshot -> current state):"), std::string::npos);
-    EXPECT_NE(joined.find("device   usb 1d6b:0002 @2-1: disabled (authorized) -> absent"),
+    EXPECT_NE(joined.find("Changes (current state -> after restore):"), std::string::npos);
+    EXPECT_NE(joined.find("device   usb 1d6b:0002 @2-1: absent -> disabled (authorized)"),
               std::string::npos);
-    EXPECT_NE(joined.find("Restoring re-applies the snapshot side"), std::string::npos);
+    EXPECT_NE(joined.find("Restoring moves each row from its current state"), std::string::npos);
     EXPECT_NE(joined.find("Convergence may be partial"), std::string::npos);
     // Live-state form: empty target id (design decision 1).
     EXPECT_NE(std::find(channel_.snapshotCalls.begin(), channel_.snapshotCalls.end(),

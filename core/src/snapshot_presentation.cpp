@@ -29,11 +29,28 @@ std::string diffEntryLine(const SnapshotDiffEntry& entry) {
     return {line.data()};
 }
 
+std::string restoreDiffEntryLine(const SnapshotDiffEntry& entry) {
+    static constexpr std::size_t kLineBufferSize = 256;
+    std::array<char, kLineBufferSize> line{};
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+    std::snprintf(line.data(), line.size(), "%-*s%s: %s -> %s", kKindColumnWidth,
+                  entry.kind.c_str(), entry.key.c_str(), entry.after.c_str(), entry.before.c_str());
+    return {line.data()};
+}
+
 std::vector<std::string> diffLines(const SnapshotDiff& diff) {
     if (diff.identical()) return {"No differences."};
     std::vector<std::string> out;
     out.reserve(diff.entries.size());
     for (const auto& entry : diff.entries) out.push_back(diffEntryLine(entry));
+    return out;
+}
+
+std::vector<std::string> restoreDiffLines(const SnapshotDiff& diff) {
+    if (diff.identical()) return {"No differences."};
+    std::vector<std::string> out;
+    out.reserve(diff.entries.size());
+    for (const auto& entry : diff.entries) out.push_back(restoreDiffEntryLine(entry));
     return out;
 }
 
@@ -56,9 +73,9 @@ std::vector<std::string> restorePreviewChangeLines(const std::optional<SnapshotD
     if (diff->identical())
         return {"This snapshot already matches the current state; nothing would change."};
     std::vector<std::string> out;
-    out.emplace_back("Differences (snapshot -> current state):");
-    for (const auto& line : diffLines(*diff)) out.push_back("  " + line);
-    out.emplace_back("Restoring re-applies the snapshot side of every row above.");
+    out.emplace_back("Changes (current state -> after restore):");
+    for (const auto& line : restoreDiffLines(*diff)) out.push_back("  " + line);
+    out.emplace_back("Restoring moves each row from its current state to the expected result.");
     return out;
 }
 

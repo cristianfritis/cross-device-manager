@@ -146,7 +146,7 @@ class MainWindow final : public QMainWindow {
     void showEvent(QShowEvent* event) override;    // one-shot initial splitter sizing
 
    private:
-    bool askConfirm(const QString& prompt);
+    bool askConfirm(const QString& prompt, const QString& acceptVerb = {});
     void syncSelectionFromVm();  // after modelReset: VM re-resolved by DeviceId
     void syncUpdatesSelectionFromVm();
     void updateDevicesCountLabel();

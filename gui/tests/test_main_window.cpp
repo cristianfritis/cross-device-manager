@@ -592,7 +592,8 @@ TEST(MainWindowTest, UnloadGuardRefusalShowsReasonWithoutConfirm) {
     window.unloadModuleAction()->trigger();
     EXPECT_TRUE(f.unloadModuleCalls.empty());
     EXPECT_EQ(f.confirmCalls, 0);  // refusal short-circuits before the confirm
-    EXPECT_TRUE(window.statusBar()->currentMessage().contains(QStringLiteral("cannot unload:")));
+    EXPECT_TRUE(
+        window.statusBar()->currentMessage().contains(QStringLiteral("cannot unload dummy:")));
 }
 
 TEST(MainWindowTest, UnbindConfirmedInvokesCallback) {
@@ -622,10 +623,23 @@ TEST(MainWindowTest, UnbindGuardRefusalShowsReasonWithoutConfirm) {
     // after the initial refresh.
     f.statusVm.arm();
 
+    // Essential device proactively disables BOTH Disable and Unbind with the
+    // device name and guard reason in their tooltips; Bind stays explained.
+    EXPECT_FALSE(window.toggleAction()->isEnabled());
+    EXPECT_TRUE(
+        window.toggleAction()->toolTip().contains(QStringLiteral("cannot disable RootDisk:")));
+    EXPECT_FALSE(window.unbindAction()->isEnabled());
+    EXPECT_TRUE(
+        window.unbindAction()->toolTip().contains(QStringLiteral("cannot unbind RootDisk:")));
+
+    // Defense in depth: even if forced enabled and triggered, the handler still
+    // refuses with the affected device name and skips confirmation.
+    window.unbindAction()->setEnabled(true);
     window.unbindAction()->trigger();
     EXPECT_TRUE(f.unbindDriverCalls.empty());
     EXPECT_EQ(f.confirmCalls, 0);
-    EXPECT_TRUE(window.statusBar()->currentMessage().contains(QStringLiteral("cannot unbind:")));
+    EXPECT_TRUE(
+        window.statusBar()->currentMessage().contains(QStringLiteral("cannot unbind RootDisk:")));
 }
 
 TEST(MainWindowTest, BindPrefillsBoundDriverAndInvokesCallback) {
@@ -1209,8 +1223,22 @@ TEST(MainWindowTest, SnapshotsTabAddedAndVerbsGatedToTab) {
     }
 
     window.tabs()->setCurrentIndex(3);
-    // On the tab, the verbs are live; the per-selection refusal is enforced on
-    // click (TUI parity), not by greying the action out.
+    // With no snapshot selected (empty store), Create and History stay live
+    // while target-dependent actions (Restore, Diff, Delete) are visibly
+    // disabled with tooltips explaining why.
+    EXPECT_TRUE(window.createSnapshotAction()->isEnabled());
+    EXPECT_TRUE(window.historySnapshotAction()->isEnabled());
+    for (QAction* action : {window.restoreSnapshotAction(), window.diffSnapshotAction(),
+                            window.deleteSnapshotAction()}) {
+        EXPECT_TRUE(action->isVisible()) << action->text().toStdString();
+        EXPECT_FALSE(action->isEnabled()) << action->text().toStdString();
+        EXPECT_FALSE(action->toolTip().isEmpty()) << action->text().toStdString();
+    }
+
+    // Once a healthy snapshot is present and selected, all 5 verbs are live.
+    f.seedSnapshotsAndRefresh({snapMeta('a')});
+    QCoreApplication::processEvents();
+    window.snapshotsView()->setCurrentIndex(window.snapshotsView()->model()->index(0, 0));
     for (QAction* action : {window.createSnapshotAction(), window.restoreSnapshotAction(),
                             window.deleteSnapshotAction(), window.diffSnapshotAction(),
                             window.historySnapshotAction()}) {
@@ -1344,8 +1372,9 @@ TEST(MainWindowTest, DiffActionShowsDiffPaneForSelectedSnapshot) {
     f.pumpUntilDiffLanded();
 
     const QString shown = window.snapshotDiffView()->toPlainText();
-    EXPECT_TRUE(shown.contains(QStringLiteral("Differences: aaaaaaaaaaaa -> current state")));
+    EXPECT_TRUE(shown.contains(QStringLiteral("Changes: current state -> snapshot aaaaaaaaaaaa")));
     EXPECT_TRUE(shown.contains(QStringLiteral("nouveau")));
+    EXPECT_TRUE(shown.contains(QStringLiteral("absent -> blacklisted")));
     // Toggling off returns to the detail pane.
     window.diffSnapshotAction()->trigger();
     EXPECT_GE(window.snapshotsDetailTree()->topLevelItemCount(), 1);
@@ -1443,24 +1472,75 @@ TEST(MainWindowTest, CorruptSnapshotRestoreRefusedThroughStatusLineVM) {
     window.tabs()->setCurrentIndex(3);
     window.snapshotsView()->setCurrentIndex(window.snapshotsView()->model()->index(0, 0));
 
+    // Corrupt snapshot proactively disables Restore with a clear tooltip, while
+    // keeping Delete enabled; forcing Restore still refuses via StatusLineVM.
+    EXPECT_FALSE(window.restoreSnapshotAction()->isEnabled());
+    EXPECT_TRUE(window.restoreSnapshotAction()->toolTip().contains(QStringLiteral("corrupt")));
+    EXPECT_TRUE(window.deleteSnapshotAction()->isEnabled());
+
+    window.restoreSnapshotAction()->setEnabled(true);
     window.restoreSnapshotAction()->trigger();
     EXPECT_EQ(f.confirmCalls, 0);  // refusal short-circuits before the confirm
     EXPECT_TRUE(f.channel.snapshotCalls.empty());
     EXPECT_TRUE(window.statusBar()->currentMessage().contains(QStringLiteral("cannot restore:")));
 }
 
-// The placeholder (empty) list refuses both verbs locally: the guard branch
-// publishes the refusal instead of confirming or calling the facade.
+// The placeholder (empty) list disables target-dependent actions with tooltips
+// and still refuses locally if forced.
 TEST(MainWindowTest, PlaceholderSnapshotDeleteRefusedThroughStatusLineVM) {
-    Fixture f;  // no snapshots seeded → "(no snapshots)" placeholder row
+    Fixture f;  // no snapshots seeded → empty store placeholder row
     auto window = f.makeWindow();
     f.statusVm.arm();
     window.tabs()->setCurrentIndex(3);
 
+    EXPECT_FALSE(window.deleteSnapshotAction()->isEnabled());
+    EXPECT_FALSE(window.deleteSnapshotAction()->toolTip().isEmpty());
+    window.deleteSnapshotAction()->setEnabled(true);
     window.deleteSnapshotAction()->trigger();
     EXPECT_EQ(f.confirmCalls, 0);
     EXPECT_TRUE(f.channel.snapshotCalls.empty());
     EXPECT_TRUE(window.statusBar()->currentMessage().contains(QStringLiteral("cannot delete:")));
+}
+
+TEST(MainWindowTest, InstallInProgressDisablesInstallAndUpdatesRowStatus) {
+    Fixture f;
+    f.seedUpdateAndRefresh(/*localCab=*/true);
+    auto window = f.makeWindow();
+    window.tabs()->setCurrentIndex(2);
+    ASSERT_TRUE(window.installUpdateAction()->isEnabled());
+
+    f.bus.publish(core::TaskProgressEvent{
+        .taskId = "install-update:a1", .percent = 42, .stage = "device-write"});
+    QCoreApplication::processEvents();
+
+    EXPECT_FALSE(window.installUpdateAction()->isEnabled());
+    EXPECT_TRUE(window.installUpdateAction()->toolTip().contains(QStringLiteral("in progress")));
+    const QModelIndex grp = window.updatesView()->model()->index(0, 0);
+    const QModelIndex rowStatus = window.updatesView()->model()->index(0, 3, grp);
+    EXPECT_EQ(rowStatus.data(Qt::DisplayRole).toString(),
+              QStringLiteral("installing — do not disconnect"));
+
+    f.bus.publish(
+        core::TaskCompletedEvent{.taskId = "install-update:a1", .ok = true, .message = "done"});
+    QCoreApplication::processEvents();
+    EXPECT_TRUE(window.installUpdateAction()->isEnabled());
+}
+
+TEST(MainWindowTest, ModulesTabSwitchSynchronizesToolbarButtons) {
+    Fixture f;
+    f.seedModule("amdgpu", 1);
+    auto window = f.makeWindow();
+    window.show();
+    QCoreApplication::processEvents();
+
+    window.tabs()->setCurrentIndex(1);
+    QCoreApplication::processEvents();
+    QStringList verbs;
+    for (const QAction* action : window.toolbar()->actions()) {
+        if (!action->isVisible() || action->isSeparator()) continue;
+        verbs.push_back(action->text());
+    }
+    EXPECT_EQ(verbs, QStringList({QStringLiteral("Load Module…"), QStringLiteral("Unload")}));
 }
 
 // ----- T12: destruction-order / teardown stress -----

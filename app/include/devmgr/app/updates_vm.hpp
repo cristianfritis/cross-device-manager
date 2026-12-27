@@ -67,6 +67,11 @@ class UpdatesVM {
     // the row formatter's own widths so header and rows cannot drift apart; it
     // is NOT a list entry, so it can never take the cursor.
     std::string columnHeader() const;
+    // Compact column header and row renderer for narrow terminals (e.g. 80x24)
+    // that prioritizes Component + Status over Src/Version so important states
+    // never truncate behind secondary columns.
+    std::string compactColumnHeader(std::size_t interiorCols) const;
+    std::string compactRow(int row, std::size_t interiorCols) const;
     std::string banner() const;  // availability + version + reboot marker + Secure Boot
     // Degraded update providers, in backend order; empty when every provider is
     // serving. Both surfaces render notes[i].text verbatim (the parity contract)
@@ -92,6 +97,8 @@ class UpdatesVM {
     std::optional<UpdateRowState> stateForRow(int row) const;
     void setRebuildHooks(std::function<void()> before, std::function<void()> after);
     std::string installProgressText() const;  // "" when idle
+    bool installInProgress() const;
+    std::string installingCandidateId() const;
 
    private:
     void queueRebuild();  // UpdatesRefreshedEvent → coalesced dispatcher post
@@ -142,6 +149,7 @@ class UpdatesVM {
     mutable std::mutex textMutex_;
     std::string requestBanner_;
     std::string progressText_;
+    std::string installingCandidateId_;
     // Last named progress stage of the in-flight install. fwupd sends
     // Percentage and Status in separate PropertiesChanged frames; a
     // percent-only frame decodes as stage "unknown" (fwupd::statusName(0)),

@@ -48,6 +48,20 @@ bool remoteOnly(const core::UpdateCandidate& c) {
     return !c.releases.empty() && !hasLocalRelease(c);
 }
 
+bool hasStaleMetadata(const core::UpdateProviderState& s) {
+    for (const auto& notice : s.availability.notices) {
+        std::string lower = notice;
+        std::ranges::transform(lower, lower.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        if (lower.find("days old") != std::string::npos ||
+            lower.find("stale") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string versionCellFor(const core::UpdateCandidate& c) {
     if (c.candidateVersion && !c.candidateVersion->empty()) {
         return c.currentVersion + " -> " + *c.candidateVersion;
@@ -55,10 +69,14 @@ std::string versionCellFor(const core::UpdateCandidate& c) {
     return c.currentVersion.empty() ? "-" : c.currentVersion;
 }
 
-std::string statusCellFor(const core::UpdateCandidate& c, const std::string& providerId,
-                          const std::vector<core::PendingAction>& pending) {
+std::string statusCellFor(const core::UpdateCandidate& c, const core::UpdateProviderState& state,
+                          const std::vector<core::PendingAction>& pending,
+                          const std::string& installingId, bool detailed = false) {
+    if (!installingId.empty() && c.id == installingId) {
+        return "installing — do not disconnect";
+    }
     const bool rebootPending = std::ranges::any_of(pending, [&](const core::PendingAction& p) {
-        return p.providerId == providerId && p.deviceId == c.id &&
+        return p.providerId == state.providerId && p.deviceId == c.id &&
                p.disposition == core::InstallDisposition::NeedsReboot;
     });
     if (rebootPending) return "reboot required";
@@ -66,7 +84,11 @@ std::string statusCellFor(const core::UpdateCandidate& c, const std::string& pro
         if (remoteOnly(c)) return "external download";
         return "available";
     }
-    if (providerId == "dkms") return "installed";
+    if (state.providerId == "dkms") return "installed";
+    if (hasStaleMetadata(state)) {
+        return detailed ? "no known update in local catalog (metadata stale)"
+                        : "no known update (stale catalog)";
+    }
     return "up to date";
 }
 
@@ -244,17 +266,27 @@ void UpdatesVM::postWake() {
 void UpdatesVM::onRequest(const core::UpdateRequestEvent& e) {
     {
         std::scoped_lock lock(textMutex_);
-        requestBanner_ = "device request (" + e.kind + ") " + e.deviceId + ": " + e.message;
+        if (e.kind == "post") {
+            requestBanner_ = "After flash (" + e.deviceId + "): " + e.message;
+        } else {
+            requestBanner_ = "Device request (" + e.kind + ") " + e.deviceId + ": " + e.message;
+        }
     }
     postWake();
 }
 
 void UpdatesVM::onProgress(const core::TaskProgressEvent& e) {
     if (!e.taskId.starts_with(kInstallTaskPrefix)) return;
-    std::string text = "installing " + e.taskId.substr(kInstallTaskPrefix.size()) + ": ";
+    const std::string cid = e.taskId.substr(kInstallTaskPrefix.size());
+    std::string text = "installing " + cid + ": ";
     if (e.percent >= 0) text += std::to_string(e.percent) + "% ";
+    bool idChanged = false;
     {
         std::scoped_lock lock(textMutex_);
+        if (installingCandidateId_ != cid) {
+            installingCandidateId_ = cid;
+            idChanged = true;
+        }
         // Percent-only frames carry no named stage (decoded as "unknown");
         // retain the last named stage instead of flashing "unknown" — see
         // lastNamedStage_ in the header.
@@ -266,19 +298,24 @@ void UpdatesVM::onProgress(const core::TaskProgressEvent& e) {
         }
         progressText_ = text + stage;
     }
+    if (idChanged) queueRebuild();
     postWake();
 }
 
 void UpdatesVM::onCompleted(const core::TaskCompletedEvent& e) {
     if (!e.taskId.starts_with(kInstallTaskPrefix)) return;
+    bool wasInstalling = false;
     {
         std::scoped_lock lock(textMutex_);
+        wasInstalling = !installingCandidateId_.empty();
+        installingCandidateId_.clear();
         progressText_.clear();
         lastNamedStage_.clear();  // next install must not inherit a stale stage
         // requestBanner_ deliberately untouched: a "post"-kind DeviceRequest
         // must outlive the operation, so clearing is EXPLICIT-DISMISS ONLY —
         // sanctioned narrowing of spec §9 "dismiss | resolution" (T13 ledger).
     }
+    if (wasInstalling) queueRebuild();
     postWake();
 }
 
@@ -318,6 +355,7 @@ void UpdatesVM::rebuild() {
         }
     }
 
+    const std::string activeInstallId = installingCandidateId();
     auto emitGroup = [&](const std::string& heading, const std::vector<RefPair>& refs) {
         if (refs.empty()) return;
         const std::string headerText =
@@ -333,7 +371,7 @@ void UpdatesVM::rebuild() {
             const auto& state = snapshot_[pi];
             const auto& c = state.candidates[ci];
             const std::string ver = versionCellFor(c);
-            const std::string st = statusCellFor(c, state.providerId, pending_);
+            const std::string st = statusCellFor(c, state, pending_, activeInstallId);
             const UpdateRowState rowState =
                 (state.refreshError || state.availability.error)
                     ? UpdateRowState::Error
@@ -416,6 +454,30 @@ std::string UpdatesVM::columnHeader() const {
            core::padToWidth("Version", kUpdateVersionCols, "") + " Status";
 }
 
+std::string UpdatesVM::compactColumnHeader(std::size_t interiorCols) const {
+    // At narrow terminal widths (e.g. 80x24 -> ~40-50 cols), prioritize
+    // Component + Status over Src/Version so important states stay readable.
+    const std::size_t usable = interiorCols > 4 ? interiorCols - 4 : 20;
+    const std::size_t statusCols = std::clamp<std::size_t>(usable / 2, 16, 22);
+    const std::size_t nameCols = usable > statusCols + 3 ? usable - statusCols - 3 : 10;
+    return "  " + core::padToWidth("Component", nameCols, "") + " Status";
+}
+
+std::string UpdatesVM::compactRow(int row, std::size_t interiorCols) const {
+    if (row < 0 || std::cmp_greater_equal(row, rowData_.size())) return "";
+    const auto& rd = rowData_[static_cast<std::size_t>(row)];
+    if (rd.isGroupHeader || rd.isMessage) {
+        return rows_[static_cast<std::size_t>(row)];
+    }
+    const std::size_t usable = interiorCols > 4 ? interiorCols - 4 : 20;
+    const std::size_t statusCols = std::clamp<std::size_t>(usable / 2, 16, 22);
+    const std::size_t nameCols = usable > statusCols + 3 ? usable - statusCols - 3 : 10;
+    std::string st = rd.statusText;
+    if (st == "no known update (stale catalog)") st = "no known update";
+    if (st == "installing — do not disconnect") st = "installing!";
+    return "  " + core::padToWidth(rd.component, nameCols, "…") + " " + st;
+}
+
 void UpdatesVM::observeAvailability(const std::vector<core::UpdateProviderState>& snapshot) const {
     for (const auto& s : snapshot) {
         const auto backend = core::backendForProvider(s.providerId);
@@ -489,6 +551,17 @@ std::string UpdatesVM::installProgressText() const {
     return progressText_;
 }
 
+bool UpdatesVM::installInProgress() const {
+    if (facade_.installActive()) return true;
+    std::scoped_lock lock(textMutex_);
+    return !installingCandidateId_.empty();
+}
+
+std::string UpdatesVM::installingCandidateId() const {
+    std::scoped_lock lock(textMutex_);
+    return installingCandidateId_;
+}
+
 std::optional<std::string> UpdatesVM::selectedCandidateId() const {
     const auto key = selectedKey();
     if (!key) return std::nullopt;
@@ -501,10 +574,15 @@ DetailDocument UpdatesVM::detailDocument() const {
     const auto& ref = rowRefs_[static_cast<std::size_t>(selected_)];
     const auto& providerState = snapshot_[ref->first];
 
+    const std::string activeInstallId = installingCandidateId();
+    const std::string shortStatus = statusCellFor(*c, providerState, pending_, activeInstallId);
+    const std::string detailStatus =
+        statusCellFor(*c, providerState, pending_, activeInstallId, /*detailed=*/true);
+
     DetailDocument doc;
     doc.headerTitle = c->displayName;
     doc.headerBadges.emplace_back(c->providerId);
-    doc.headerBadges.emplace_back(statusCellFor(*c, providerState.providerId, pending_));
+    doc.headerBadges.emplace_back(shortStatus);
     if (c->facts.needsRebootAfterUpdate) doc.headerBadges.emplace_back("Reboot required");
 
     DetailSection mainSec{.title = "Update", .rows = {}};
@@ -515,8 +593,7 @@ DetailDocument UpdatesVM::detailDocument() const {
         mainSec.rows.push_back(
             makeUpdateKvRow("Candidate", *c->candidateVersion, /*monospace=*/true));
     }
-    mainSec.rows.push_back(
-        makeUpdateKvRow("Status", statusCellFor(*c, providerState.providerId, pending_)));
+    mainSec.rows.push_back(makeUpdateKvRow("Status", detailStatus));
     mainSec.rows.push_back(makeUpdateKvRow("Updatable", c->facts.updatable ? "yes" : "no"));
     if (c->facts.needsRebootAfterUpdate) {
         mainSec.rows.push_back(DetailRow{.label = "Risk",
@@ -596,6 +673,7 @@ std::vector<std::string> UpdatesVM::detailLines() const {
 }
 
 std::optional<UpdatesVM::InstallArgs> UpdatesVM::selectedInstall() const {
+    if (installInProgress()) return std::nullopt;
     if (selected_ < 0 || std::cmp_greater_equal(selected_, rowRefs_.size())) return std::nullopt;
     const auto& ref = rowRefs_[static_cast<std::size_t>(selected_)];
     if (!ref) return std::nullopt;  // placeholder row: never actionable (V1)

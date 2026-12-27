@@ -504,7 +504,7 @@ std::vector<std::string> SnapshotsVM::diffLines() const {
     // reached the user through ErrorEvent, so this states the consequence
     // rather than repeating a raw error (docs/DESIGN.md §6).
     if (!diff) return {"Differences are unavailable for this snapshot."};
-    return core::diffLines(*diff);
+    return core::restoreDiffLines(*diff);
 }
 
 std::vector<std::string> SnapshotsVM::previewLines() const {

@@ -494,3 +494,58 @@ TEST_F(UpdatesVmTest, ColumnHeaderNamesTheColumnsAndAlignsWithTheRows) {
     EXPECT_EQ(header.find("Version"), vm.rowsRef()[1].find("1.2.2")) << header;
     EXPECT_EQ(header.find("Status"), vm.rowsRef()[1].find("available")) << header;
 }
+
+TEST_F(UpdatesVmTest, InstallInProgressMarksRowAndBlocksConcurrentInstall) {
+    fwupd_.enumerateResult_ = std::vector<core::UpdateCandidate>{webcam()};
+    refresh();
+    app::UpdatesVM vm(facade_, bus_, dispatcher_);
+    vm.rebuild();
+    ASSERT_TRUE(vm.selectedInstall().has_value());
+
+    bus_.publish(core::TaskProgressEvent{
+        .taskId = "install-update:a1", .percent = 42, .stage = "device-write"});
+    EXPECT_TRUE(vm.installInProgress());
+    EXPECT_FALSE(vm.selectedInstall().has_value());
+    ASSERT_GE(vm.rowsRef().size(), 2U);
+    EXPECT_NE(vm.rowsRef()[1].find("installing — do not disconnect"), std::string::npos);
+
+    bus_.publish(
+        core::TaskCompletedEvent{.taskId = "install-update:a1", .ok = true, .message = "done"});
+    EXPECT_FALSE(vm.installInProgress());
+    EXPECT_TRUE(vm.selectedInstall().has_value());
+    EXPECT_NE(vm.rowsRef()[1].find("available"), std::string::npos);
+}
+
+TEST_F(UpdatesVmTest, StaleMetadataShowsNoKnownUpdateInsteadOfUpToDate) {
+    core::UpdateCandidate fw;
+    fw.providerId = "fwupd";
+    fw.id = "ssd-1";
+    fw.displayName = "NVMe Firmware";
+    fw.currentVersion = "1.0";
+    fw.facts = {.updatable = false, .supported = true, .needsRebootAfterUpdate = false};
+    fwupd_.availability_ = {.available = true,
+                            .version = "2.1.7",
+                            .error = {},
+                            .notices = {"lvfs metadata 102 days old — run fwupdmgr refresh"}};
+    fwupd_.enumerateResult_ = std::vector<core::UpdateCandidate>{fw};
+    refresh();
+    app::UpdatesVM vm(facade_, bus_, dispatcher_);
+    vm.rebuild();
+    ASSERT_GE(vm.rowsRef().size(), 2U);
+    EXPECT_EQ(vm.rowsRef()[1].find("up to date"), std::string::npos);
+    EXPECT_NE(vm.rowsRef()[1].find("no known update"), std::string::npos);
+    const auto detail = joined(vm.detailLines());
+    EXPECT_NE(detail.find("no known update in local catalog (metadata stale)"), std::string::npos);
+}
+
+TEST_F(UpdatesVmTest, CompactRowPrioritizesStatusAtNarrowWidth) {
+    fwupd_.enumerateResult_ = std::vector<core::UpdateCandidate>{webcam()};
+    refresh();
+    app::UpdatesVM vm(facade_, bus_, dispatcher_);
+    vm.rebuild();
+    const std::string hdr = vm.compactColumnHeader(46);
+    const std::string row = vm.compactRow(1, 46);
+    EXPECT_NE(hdr.find("Component"), std::string::npos);
+    EXPECT_NE(hdr.find("Status"), std::string::npos);
+    EXPECT_NE(row.find("available"), std::string::npos);
+}

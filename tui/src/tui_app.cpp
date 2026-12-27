@@ -29,6 +29,7 @@
 #include "devmgr/app/status_line_vm.hpp"
 #include "devmgr/app/updates_vm.hpp"
 #include "devmgr/core/device_grouping.hpp"
+#include "devmgr/core/device_presentation.hpp"
 #include "devmgr/core/events.hpp"
 #include "devmgr/pal/platform_backends.hpp"
 #include "devmgr/runtime/delayed_scheduler.hpp"
@@ -416,9 +417,12 @@ int runTuiApp(bool selfTest, const Theme& theme) {
                                    updatesMenu->Focused() && !detailFocused, std::nullopt,
                                    Role::Muted, theme);
         }
+        const int paneW = widePaneWidth();
+        const std::string rawLabel =
+            paneW < 66 ? updatesVm.compactRow(s.index, static_cast<std::size_t>(paneW)) : s.label;
         const auto state = updatesVm.stateForRow(s.index);
         const bool selected = s.active && state.has_value();
-        return render::menuRow(render::formatChrome(s.label, theme), selected,
+        return render::menuRow(render::formatChrome(rawLabel, theme), selected,
                                updatesMenu->Focused() && !detailFocused, std::nullopt,
                                roleForUpdateState(state), theme);
     };
@@ -487,7 +491,7 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         if (snapDiffView) {
             Elements els;
             els.push_back(
-                text("Differences: " + core::snapshotShortId(snapDiffForId) + " -> current state") |
+                text("Changes: current state -> snapshot " + core::snapshotShortId(snapDiffForId)) |
                 bold);
             els.push_back(render::hsep(theme));
             els.push_back(views::renderWrappedLines(
@@ -610,14 +614,18 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         }
         if (activeTab == 2) {
             const StatusRow status = updatesStatusRow();
+            const int paneW = widePaneWidth();
+            const std::string headerLine =
+                paneW < 66 ? updatesVm.compactColumnHeader(static_cast<std::size_t>(paneW))
+                           : updatesVm.columnHeader();
             return views::renderUpdatesView({.activeTab = activeTab,
                                              .banner = bannerText,
                                              .requestBanner = updatesVm.requestBanner(),
-                                             .columnHeader = updatesVm.columnHeader(),
+                                             .columnHeader = headerLine,
                                              .list = updatesMenu->Render(),
                                              .detail = updatesDetail->Render(),
                                              .statusText = status.text,
-                                             .leftPaneWidth = widePaneWidth(),
+                                             .leftPaneWidth = paneW,
                                              .statusRole = status.role,
                                              .bannerRole = updatesBannerRole,
                                              .bannerGlyph = updatesBannerGlyph,
@@ -952,10 +960,10 @@ int runTuiApp(bool selfTest, const Theme& theme) {
                 if (!name) return true;
                 const auto verdict = facade.canUnloadModule(*name);
                 if (!verdict.allowed) {
-                    bus.publish(
-                        core::TaskCompletedEvent{.taskId = "guard",
-                                                 .ok = false,
-                                                 .message = "cannot unload: " + verdict.reason});
+                    bus.publish(core::TaskCompletedEvent{
+                        .taskId = "guard",
+                        .ok = false,
+                        .message = "cannot unload " + *name + ": " + verdict.reason});
                     return true;
                 }
                 if (refusedByDaemon()) return true;
@@ -976,8 +984,11 @@ int runTuiApp(bool selfTest, const Theme& theme) {
                     bus.publish(core::TaskCompletedEvent{
                         .taskId = "guard",
                         .ok = false,
-                        .message = "not installable from here (status-only or external "
-                                   "download — run `fwupdmgr update`)"});
+                        .message = updatesVm.installInProgress()
+                                       ? "firmware installation already in progress — do not "
+                                         "disconnect"
+                                       : "not installable from here (status-only or external "
+                                         "download — run `fwupdmgr update`)"});
                     return true;
                 }
                 confirm = PendingConfirm{.onYes =
@@ -1101,11 +1112,13 @@ int runTuiApp(bool selfTest, const Theme& theme) {
             if (!enable) {
                 const auto verdict = facade.canDisable(*id);
                 if (!verdict.allowed) {
-                    // Surface the advisory refusal on the transient status line.
-                    bus.publish(
-                        core::TaskCompletedEvent{.taskId = "guard",
-                                                 .ok = false,
-                                                 .message = "cannot disable: " + verdict.reason});
+                    // Surface the advisory refusal with the affected device name so it
+                    // stays unambiguous even if the user moves selection afterward.
+                    bus.publish(core::TaskCompletedEvent{
+                        .taskId = "guard",
+                        .ok = false,
+                        .message = "cannot disable " + core::displayDeviceName(*device) + ": " +
+                                   verdict.reason});
                     return true;
                 }
             }
@@ -1125,8 +1138,11 @@ int runTuiApp(bool selfTest, const Theme& theme) {
             if (!device) return true;
             const auto verdict = facade.canDisable(*id);
             if (!verdict.allowed) {
-                bus.publish(core::TaskCompletedEvent{
-                    .taskId = "guard", .ok = false, .message = "cannot unbind: " + verdict.reason});
+                bus.publish(core::TaskCompletedEvent{.taskId = "guard",
+                                                     .ok = false,
+                                                     .message = "cannot unbind " +
+                                                                core::displayDeviceName(*device) +
+                                                                ": " + verdict.reason});
                 return true;
             }
             if (refusedByDaemon()) return true;

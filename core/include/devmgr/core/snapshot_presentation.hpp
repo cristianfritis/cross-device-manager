@@ -23,10 +23,18 @@ namespace devmgr::core {
 // proportional-font detail pane.
 std::string diffEntryLine(const SnapshotDiffEntry& entry);
 
+// One restore-direction diff row: "<kind><key>: <current> -> <expected>"
+// (i.e. `entry.after -> entry.before`) so restore previews and live diffs read
+// from current live state toward the expected post-restore result.
+std::string restoreDiffEntryLine(const SnapshotDiffEntry& entry);
+
 // The whole diff as display lines. An identical pair yields exactly one line
 // stating that plainly — the spec's explicit "no differences" result, which
 // callers MUST NOT render as a failure or an empty state.
 std::vector<std::string> diffLines(const SnapshotDiff& diff);
+
+// Same as diffLines(), oriented current state -> expected post-restore result.
+std::vector<std::string> restoreDiffLines(const SnapshotDiff& diff);
 
 // The chain-position markers for one history row as words in brackets
 // (snapshot-history spec, docs/DESIGN.md §10 — never a bare glyph or color):

@@ -29,6 +29,7 @@
 #include <QListView>
 #include <QMessageBox>
 #include <QPalette>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QShortcut>
 #include <QShowEvent>
@@ -46,6 +47,7 @@
 #include <QVBoxLayout>
 
 #include "devmgr/app/detail_document.hpp"
+#include "devmgr/core/device_presentation.hpp"
 #include "devmgr/core/events.hpp"
 #include "devmgr/core/models.hpp"
 
@@ -298,8 +300,9 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
         const bool enable = device->status == core::DeviceStatus::Disabled;
         const QString prompt = QStringLiteral("%1 %2?").arg(
             enable ? QStringLiteral("Enable") : QStringLiteral("Disable"),
-            QString::fromStdString(device->name));
-        if (askConfirm(prompt)) actions_.onSetEnabled(*id, enable);
+            QString::fromStdString(core::displayDeviceName(*device)));
+        if (askConfirm(prompt, enable ? QStringLiteral("Enable") : QStringLiteral("Disable")))
+            actions_.onSetEnabled(*id, enable);
     });
 
     toolbar_->addSeparator();
@@ -333,11 +336,15 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
         const auto verdict = facade_.canDisable(*id);
         if (!verdict.allowed) {
             bus_.publish(core::TaskCompletedEvent{
-                .taskId = "guard", .ok = false, .message = "cannot unbind: " + verdict.reason});
+                .taskId = "guard",
+                .ok = false,
+                .message =
+                    "cannot unbind " + core::displayDeviceName(*device) + ": " + verdict.reason});
             return;
         }
         if (askConfirm(QStringLiteral("Unbind driver from %1? (not persistent)")
-                           .arg(QString::fromStdString(device->name))))
+                           .arg(QString::fromStdString(core::displayDeviceName(*device))),
+                       QStringLiteral("Unbind")))
             actions_.onUnbindDriver(*id);
     });
 
@@ -364,12 +371,14 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
             // StatusLineVM owns the status line (TTL + no wipe-by-wake) — see
             // the identical TUI pattern (tui/src/tui_app.cpp) (Phase 5 review F-1).
             bus_.publish(core::TaskCompletedEvent{
-                .taskId = "guard", .ok = false, .message = "cannot unload: " + verdict.reason});
+                .taskId = "guard",
+                .ok = false,
+                .message = "cannot unload " + *name + ": " + verdict.reason});
             return;
         }
         const QString prompt =
             QStringLiteral("Unload module %1?").arg(QString::fromStdString(*name));
-        if (askConfirm(prompt)) actions_.onUnloadModule(*name);
+        if (askConfirm(prompt, QStringLiteral("Unload"))) actions_.onUnloadModule(*name);
     });
 
     // ----- Updates: refresh, install, dismiss ---------------------------------
@@ -392,11 +401,13 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
             bus_.publish(core::TaskCompletedEvent{
                 .taskId = "guard",
                 .ok = false,
-                .message = "not installable from here (status-only or external "
-                           "download — run `fwupdmgr update`)"});
+                .message = updatesVm_.installInProgress()
+                               ? "firmware installation already in progress — do not disconnect"
+                               : "not installable from here (status-only or external "
+                                 "download — run `fwupdmgr update`)"});
             return;
         }
-        if (askConfirm(QString::fromStdString(args->confirmText)))
+        if (askConfirm(QString::fromStdString(args->confirmText), QStringLiteral("Install")))
             pruneAndPushPending(
                 facade_.installUpdate(args->providerId, args->candidateId, args->release));
     });
@@ -508,7 +519,7 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
                 .message = "cannot delete: no deletable snapshot selected"});
             return;
         }
-        if (askConfirm(QString::fromStdString(args->confirmText)))
+        if (askConfirm(QString::fromStdString(args->confirmText), QStringLiteral("Delete")))
             pruneAndPushPending(facade_.deleteSnapshot(args->id));
     });
 
@@ -1013,7 +1024,8 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
         QString prompt;
         for (const std::string& line : snapshotsVm_.previewLines())
             prompt += QString::fromStdString(line) + QLatin1Char('\n');
-        if (askConfirm(prompt.trimmed())) pruneAndPushPending(facade_.restoreSnapshot(id));
+        if (askConfirm(prompt.trimmed(), QStringLiteral("Restore")))
+            pruneAndPushPending(facade_.restoreSnapshot(id));
     });
 
     connect(snapshotModel_, &QAbstractItemModel::modelReset, this, [this] {
@@ -1081,10 +1093,20 @@ MainWindow::~MainWindow() {
     }
 }
 
-bool MainWindow::askConfirm(const QString& prompt) {
-    return actions_.confirm
-               ? actions_.confirm(prompt)
-               : QMessageBox::question(this, QStringLiteral("Confirm"), prompt) == QMessageBox::Yes;
+bool MainWindow::askConfirm(const QString& prompt, const QString& acceptVerb) {
+    if (actions_.confirm) return actions_.confirm(prompt);
+    if (acceptVerb.isEmpty()) {
+        return QMessageBox::question(this, QStringLiteral("Confirm"), prompt) == QMessageBox::Yes;
+    }
+    // DESIGN.md §5.4 / §5.6: primary button repeats the verb; safer Cancel keeps
+    // initial focus.
+    QMessageBox box(QMessageBox::Question, acceptVerb, prompt, QMessageBox::NoButton, this);
+    QPushButton* acceptBtn = box.addButton(acceptVerb, QMessageBox::AcceptRole);
+    QPushButton* cancelBtn = box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(cancelBtn);
+    box.setEscapeButton(cancelBtn);
+    box.exec();
+    return box.clickedButton() == acceptBtn;
 }
 
 void MainWindow::syncSelectionFromVm() {
@@ -1148,7 +1170,7 @@ void MainWindow::updateSnapshotsDetailPane() {
         snapshotDiffPaneRequested_ ? static_cast<QWidget*>(snapshotDiffView_)
                                    : static_cast<QWidget*>(snapshotsDetail_.container));
     if (snapshotDiffPaneRequested_) {
-        QString text = QStringLiteral("Differences: %1 -> current state\n\n")
+        QString text = QStringLiteral("Changes: current state -> snapshot %1\n\n")
                            .arg(QString::fromStdString(core::snapshotShortId(snapshotDiffForId_)));
         for (const std::string& line : snapshotsVm_.diffLines())
             text += QString::fromStdString(line) + QLatin1Char('\n');
@@ -1580,25 +1602,63 @@ void MainWindow::updateActionPresentation() {
     }
 
     const bool onUpdates = tab == kUpdatesTab;
-    const bool canInstall = onUpdates && updatesVm_.selectedInstall().has_value();
+    const bool installBusy = updatesVm_.installInProgress();
+    const bool canInstall = onUpdates && !installBusy && updatesVm_.selectedInstall().has_value();
     installUpdateAction_->setEnabled(canInstall);
-    installUpdateAction_->setToolTip(
-        canInstall
-            ? QString{}
-            : QStringLiteral("Select an updatable component with a local firmware cabinet."));
-    refreshUpdatesAction_->setEnabled(onUpdates);
+    if (installBusy) {
+        installUpdateAction_->setToolTip(QStringLiteral(
+            "Firmware installation in progress — do not disconnect or start another update."));
+    } else if (!canInstall) {
+        installUpdateAction_->setToolTip(
+            QStringLiteral("Select an updatable component with a local firmware cabinet."));
+    } else {
+        installUpdateAction_->setToolTip({});
+    }
+    refreshUpdatesAction_->setEnabled(onUpdates && !installBusy);
     dismissRequestAction_->setEnabled(onUpdates && !updatesVm_.requestBanner().empty());
 
-    // Snapshot verbs are gated to the Snapshots tab; the per-selection refusal
-    // (placeholder/corrupt/unsupported) is enforced on click and explained on
-    // the status line — the TUI parity model, so safety refusals stay visible
-    // (DESIGN.md §5.3) rather than being silently greyed out.
+    // Snapshot verbs are gated to the Snapshots tab AND disabled with an
+    // explicit tooltip when no valid target snapshot is selected (empty store,
+    // placeholder row, corrupt/unsupported snapshot).
     const bool onSnapshots = tab == kSnapshotsTab;
+    const bool hasSnapshot = snapshotsVm_.selectedSnapshotId().has_value();
+    const bool canRestore =
+        snapshotsVm_.selectedRestore().has_value() && !pendingPreviewRestoreId_.has_value();
+    const bool canDelete = snapshotsVm_.selectedDelete().has_value();
     gateOnDaemon(createSnapshotAction_, onSnapshots, daemonUp, blockedReason);
-    gateOnDaemon(restoreSnapshotAction_, onSnapshots, daemonUp, blockedReason);
-    gateOnDaemon(deleteSnapshotAction_, onSnapshots, daemonUp, blockedReason);
-    // The diff is an IPC read, also the daemon's.
-    gateOnDaemon(diffSnapshotAction_, onSnapshots, daemonUp, blockedReason);
+    if (daemonUp && onSnapshots) createSnapshotAction_->setToolTip({});
+    gateOnDaemon(restoreSnapshotAction_, onSnapshots && canRestore, daemonUp, blockedReason);
+    if (daemonUp && onSnapshots) {
+        if (pendingPreviewRestoreId_.has_value()) {
+            restoreSnapshotAction_->setToolTip(QStringLiteral("Computing restore preview…"));
+        } else if (!hasSnapshot) {
+            restoreSnapshotAction_->setToolTip(QStringLiteral("Select a snapshot to restore."));
+        } else if (!canRestore) {
+            restoreSnapshotAction_->setToolTip(QStringLiteral(
+                "Selected snapshot is corrupt or unsupported and cannot be restored."));
+        } else {
+            restoreSnapshotAction_->setToolTip({});
+        }
+    }
+    gateOnDaemon(deleteSnapshotAction_, onSnapshots && canDelete, daemonUp, blockedReason);
+    if (daemonUp && onSnapshots) {
+        if (!hasSnapshot) {
+            deleteSnapshotAction_->setToolTip(QStringLiteral("Select a snapshot to delete."));
+        } else if (!canDelete) {
+            deleteSnapshotAction_->setToolTip(
+                QStringLiteral("Selected snapshot cannot be deleted."));
+        } else {
+            deleteSnapshotAction_->setToolTip({});
+        }
+    }
+    // Diff is an IPC read (also the daemon's); allow toggling OFF even if selection moved.
+    const bool canDiff = hasSnapshot || snapshotDiffPaneRequested_;
+    gateOnDaemon(diffSnapshotAction_, onSnapshots && canDiff, daemonUp, blockedReason);
+    if (daemonUp && onSnapshots) {
+        diffSnapshotAction_->setToolTip(
+            canDiff ? QString{}
+                    : QStringLiteral("Select a snapshot to compare against current state."));
+    }
     // History is a local view toggle over rows already on screen — it needs no
     // daemon, so a degraded daemon must not disable it.
     historySnapshotAction_->setEnabled(onSnapshots);
@@ -1607,6 +1667,7 @@ void MainWindow::updateActionPresentation() {
     // Last: the group rules only make sense once every visibility above is
     // settled, or a separator would be revealed next to a verb about to vanish.
     updateToolbarSeparators();
+    toolbar_->updateGeometry();
 }
 
 // A verb owned by another tab is HIDDEN, not greyed (docs/DESIGN.md §5.3): with
@@ -1682,8 +1743,35 @@ void MainWindow::updateDeviceVerbEnablement(bool daemonUp, const QString& blocke
         bindAction_->setToolTip(reason);
         return;
     }
-    gateOnDaemon(unbindAction_, true, daemonUp, blockedReason);
+    const auto guardVerdict = facade_.canDisable(*id);
+    const std::string displayName = core::displayDeviceName(*device);
+
+    // Unbind carries the exact same critical-device risk as Disable (and
+    // devmgrd enforces the identical guard in RequestProcessor::unbindDriver).
+    if (!guardVerdict.allowed) {
+        unbindAction_->setEnabled(false);
+        unbindAction_->setToolTip(
+            QString::fromStdString("cannot unbind " + displayName + ": " + guardVerdict.reason));
+    } else {
+        gateOnDaemon(unbindAction_, true, daemonUp, blockedReason);
+        if (daemonUp) unbindAction_->setToolTip({});
+    }
+
+    // Bind is an additive/recovery operation (e.g. rebinding an unbound
+    // driver); it stays available when the daemon is up, with an explicit note
+    // on essential devices already bound to a driver.
     gateOnDaemon(bindAction_, true, daemonUp, blockedReason);
+    if (daemonUp) {
+        if (!guardVerdict.allowed && device->boundDriver.has_value() &&
+            !device->boundDriver->empty()) {
+            bindAction_->setToolTip(
+                QStringLiteral("Advanced: bind a driver (essential device — active driver is "
+                               "protected from unbind)"));
+        } else {
+            bindAction_->setToolTip({});
+        }
+    }
+
     const bool enable = device->status == core::DeviceStatus::Disabled;
     toggleAction_->setText(enable ? QStringLiteral("Enable") : QStringLiteral("Disable"));
     if (!enable) {
@@ -1691,10 +1779,10 @@ void MainWindow::updateDeviceVerbEnablement(bool daemonUp, const QString& blocke
         // A guard refusal outranks the availability note: it is the more
         // specific reason, and it is the one that survives the daemon coming
         // back.
-        const auto verdict = facade_.canDisable(*id);
-        if (!verdict.allowed) {
+        if (!guardVerdict.allowed) {
             toggleAction_->setEnabled(false);
-            toggleAction_->setToolTip(QString::fromStdString("cannot disable: " + verdict.reason));
+            toggleAction_->setToolTip(QString::fromStdString("cannot disable " + displayName +
+                                                             ": " + guardVerdict.reason));
             return;
         }
         gateOnDaemon(toggleAction_, true, daemonUp, blockedReason);
