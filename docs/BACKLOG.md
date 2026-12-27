@@ -1,0 +1,74 @@
+# Backlog & v1.0 Prioritized Roadmap
+
+* **Updated:** 2026-12-27
+* **Baseline:** `feat/diag-views` after `gui-tui-native-polish` (`6ff079e`), `diag-views` (`b9ace09`), and recovery slices 1a/1b (`ffa9604`, `88e58ec`). Declared version `0.6.0-beta.2`.
+* **References:**
+  * Detailed v1.0 brainstorm analysis: `docs/designs/roadmap-v1.0-brainstorm-2026-12-27.md`
+  * Recovery contract (slices 1a, 1b, 2 / B20): `docs/designs/devmgrd-store-integrity-brief.md`, `docs/designs/devmgrd-store-integrity.md`
+  * Read-only diagnostics (`diag-views`, `diag-hardware`, `diag-kmsg`, `diag-kmsg-follow`): `docs/designs/read-only-hardware-diagnostics.md`
+* **Main inspirations:**
+  * [QLinuxDeviceManager](https://github.com/birdie-github/QLinuxDeviceManager)
+  * [Linux Device Manager (LDM)](https://github.com/getldm/linux-device-manager)
+  * [hw-probe](https://github.com/linuxhw/hw-probe)
+  * [Windows Device Manager error messages](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/device-manager-error-messages)
+
+---
+
+## Prioritized Roadmap
+
+### S — Mandatory before v1.0 launch (8)
+
+| Priority | Item | Status | Notes / Evidence |
+|---|---|---|---|
+| S01 | Close and verify current GUI/TUI native polish | **Done (Linux verified; Windows CI pending)** | Committed in `6ff079e` (`openspec/changes/gui-tui-native-polish`). Linux `linux-debug` (962/962) and `nosdbus` pass; clang-format clean. |
+| S02 | Crash-safe snapshot restore on interruption (B20) | **Next (In queue)** | Commit-point order (`capture -> safety snapshot -> modprobe writeback -> re-enable -> state.json replaceAll -> re-apply`), idempotent rerun, leftover `.tmp` cleanup. Contract in `docs/designs/devmgrd-store-integrity-brief.md`. |
+| S03 | Post-action real-state verification & critical device guards | **Next after S02** | Read back sysfs `authorized` / driver bind state after enable/disable and report mismatch/transition/disconnect; audit `critical_device_guard.cpp` and `linux_criticality_prober.cpp` for incomplete evidence, mounted storage, and dependency gaps. |
+| S04 | Reliable topology, functional deduplication & hotplug | **Pending** | Canonical sysfs topology/parent/interface dedup without breaking persisted `state.json` / snapshot device identities; hotplug burst stability. |
+| S05 | Driver, PCIe, IOMMU & Windows problem-code diagnostics | **Designed (`diag-hardware`)** | PCIe effective link speed/width vs slot capability, IOMMU group, driver-available/unbound badges, and native Windows `CM_Get_DevNode_Status` problem codes (`docs/designs/read-only-hardware-diagnostics.md`). |
+| S06 | Device-correlated kernel logs (`/dev/kmsg`) | **Designed (`diag-kmsg`)** | Per-device `/dev/kmsg` snapshot + refresh, exact device identity correlation, `CAP_SYSLOG` via `devmgrd` when restricted, cursor/loss visibility. |
+| S07 | Diagnostic & rescue CLI (works without GUI/daemon) | **Partial** | `devmgr devices list/show` and `devmgr snapshot ...` exist; add `doctor`/capabilities/backend status and read-only diagnostics usable without GUI or daemon. |
+| S08 | Packaging, signing, compatibility & upgrade tests | **Partial** | DEB/RPM/tarball, checksums, minisign, SBOM exist; need upgrade/downgrade matrix, systemd + OpenRC verification, and explicit Windows artifact/support policy. |
+
+### A — Key v1.0 differentiators (pick subset after S)
+
+* ⭐ **Type & physical connection tree views** (`A01`) — cross-platform type vocabulary, physical parent/child navigation, internal/virtual device visibility.
+* ⭐ **Offline diagnostic reports with redaction** (`A02`) — local JSON/Markdown (optional HTML), redact serials/MAC/SSID/UUID/hostname/sensitive paths by default, preview before sharing.
+* ⭐ **Cross-boot hardware history & comparison** (`A03`) — separate schema from restorable daemon snapshots; diff added/removed/changed/unknown hardware, kernel, drivers, firmware.
+* ⭐ **Identify available, unbound, or broken drivers** (`A08`) — local candidates via libkmod/modalias, builtin detection, dependencies, missing-firmware evidence (complements S05 `diag-hardware`).
+* ⭐ **Expanded read-only CLI** (`A12`) — modules, updates/status, events, and diagnostic reports with stable exit codes and JSON output.
+* **Optional passive hardware readers** (`A04`–`A07`) — SMART/NVMe health (no wake/selftests), `hwmon` (sensors), USB4/Thunderbolt/Type-C, and power/wakeup/rfkill read-only state.
+
+### B — Target for v1.1
+
+* Deep CPU/GPU/NPU info, monitors/EDID, audio/camera/input read-only, network/Bluetooth read-only, battery/charger, reversible `devmgr-*` modprobe options/blacklist rules, declarative diagnostic plugins, and additional distros/architectures (Arch/Nix/Gentoo, ARM64).
+
+### C — Later (post-1.1)
+
+* Read-only Web UI, Windows write-path/driver administration, macOS (`IOKit`) read-only support, multi-host inventory comparison, and advanced firmware/update workflows.
+
+### D — Out of scope (do not add to 1.x)
+
+* Overclocking/undervolting, BIOS/EC/fan/UEFI/firmware manipulation, indiscriminate auto-repair / "fix all" scripts, and remote privileged daemon control.
+
+---
+
+## Open Decisions Noted for Later
+
+1. **Windows 1.0 launch tier:** Whether v1.0 ships Windows as stable read-only (requiring signed release assets and native acceptance) or as preview while Linux ships 1.0 stable.
+2. **S vs A cut line for v1.0:** Whether all 8 S items gate 1.0 or whether new diagnostic subsystems (PCIe/IOMMU, `/dev/kmsg`) ship incrementally in 1.0.x once safety/integrity gates (S01–S03, S08) close.
+3. **Seam boundaries:** Keeping S05 (`diag-hardware`) and A08 (driver candidate/unbound diagnostics) unified instead of splitting artificially; defining the exact boundary between S07 (rescue CLI) and A12 (expanded read CLI).
+4. **Failure-mode policy:** Behavior of `critical_device_guard` when criticality evidence is incomplete (fail-closed vs warn-and-allow) and preserving `state.json` / snapshot device identity compatibility across S04 topology/dedup changes.
+
+---
+
+## Execution Order
+
+1. ~~**S01** — Close and verify `gui-tui-native-polish`~~ (committed in `6ff079e`)
+2. **S02** — Crash-safe snapshot restore (`B20`, recovery slice 2)
+3. **S03** — Post-write real-state verification & critical device guards
+4. **S05 (`diag-hardware`) + Windows problem codes** — already designed in `docs/designs/read-only-hardware-diagnostics.md`
+5. **S06 (`diag-kmsg`)** — already designed in `docs/designs/read-only-hardware-diagnostics.md`
+6. **S04** — Canonical topology, dedup & hotplug hardening
+7. **S07** — Diagnostic/rescue CLI (`doctor`, capabilities, offline inventory parity)
+8. **S08** — Packaging, signing, compatibility & upgrade verification
+9. Selected **Tier A** differentiators (`A01`, `A02`, `A03`, `A08`, `A12`)
