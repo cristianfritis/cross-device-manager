@@ -14,7 +14,12 @@
 namespace devmgr::app {
 namespace {
 
-constexpr const char* kPlaceholderRow = "(no snapshots)";
+constexpr const char* kPlaceholderRow =
+    "No snapshots yet — create one to save device and module configuration.";
+constexpr const char* kDisconnectedRow =
+    "Device service disconnected — snapshots cannot be loaded.";
+constexpr const char* kScopeNote =
+    "Snapshots back up devmgr device and module configuration only (not firmware or OS files).";
 // Depth indent for the chain view, capped so a long chain cannot push the
 // fixed row columns off a narrow terminal (docs/DESIGN.md §3.2).
 constexpr std::size_t kIndentPerLevel = 2;
@@ -298,20 +303,25 @@ void SnapshotsVM::rebuild() {
 //                                 may claim it did. The banner's shared sentence
 //                                 explains the empty region instead.
 void SnapshotsVM::pushEmptyStateRow(const std::string& needle) {
-    // A fourth truth, ahead of the other three: the running platform has no
-    // snapshot store at all. The sentence replaces the content — no filter
-    // string (nothing was searched) and no "(no snapshots)" (nothing was
-    // counted).
+    // Four distinct truths, never conflated:
+    //   1. platform has no snapshot store -> unsupported sentence
+    //   2. filter hid existing entries    -> named no-match sentence
+    //   3. daemon disconnected/degraded   -> explicit disconnected message
+    //   4. daemon connected, zero snaps   -> explicit empty-store message
     if (const auto unsupported = unsupportedContent()) {
         rows_.push_back(*unsupported);
     } else if (!needle.empty()) {
         rows_.push_back("No snapshots match \"" + filter_ + "\"");
-    } else if (!facade_.daemonAvailability()) {
-        rows_.emplace_back(kPlaceholderRow);
+    } else if (facade_.daemonAvailability()) {
+        rows_.emplace_back(kDisconnectedRow);
     } else {
-        return;
+        rows_.emplace_back(kPlaceholderRow);
     }
     rowRefs_.emplace_back(std::nullopt);
+}
+
+std::string SnapshotsVM::scopeNote() {
+    return kScopeNote;
 }
 
 std::vector<BackendNote> SnapshotsVM::availabilityNotes() const {
@@ -414,28 +424,44 @@ std::string SnapshotsVM::banner() const {
 DetailDocument SnapshotsVM::detailDocument() const {
     const auto* m = selectedMeta();
     if (m == nullptr) {
-        return DetailDocument{.emptyMessage = "(no snapshot selected)", .sections = {}};
+        const std::string msg = facade_.daemonAvailability()
+                                    ? std::string(kDisconnectedRow) + "\n" + kScopeNote
+                                    : std::string("Select a snapshot to inspect it. ") + kScopeNote;
+        return DetailDocument{.emptyMessage = msg, .sections = {}};
     }
     DetailDocument doc;
+    doc.headerTitle = core::snapshotShortId(m->id);
+    doc.headerBadges.emplace_back(to_string(m->trigger));
+    doc.headerBadges.emplace_back(to_string(m->health));
+    if (!headId_.empty() && m->id == headId_) doc.headerBadges.emplace_back("HEAD");
+
     DetailSection sec{.title = "Snapshot", .rows = {}};
-    sec.rows.push_back(makeSnapRow("Id", m->id, /*monospace=*/true));
-    sec.rows.push_back(DetailRow{.label = "Parent",
-                                 .value = m->parent.value_or("(none)"),
-                                 .kind = DetailRowKind::KeyValue,
-                                 .monospace = true,
-                                 .copyValue = m->parent});
     sec.rows.push_back(makeSnapRow("Created", localDateTime(m->createdAtUtc), /*monospace=*/true));
     sec.rows.push_back(makeSnapRow("Trigger", std::string(to_string(m->trigger))));
     sec.rows.push_back(makeSnapRow("Reason", reasonCell(*m)));
     sec.rows.push_back(makeSnapRow("Payload", std::to_string(m->entryCount) + " entries, " +
                                                   std::to_string(m->modprobeFileCount) +
                                                   " modprobe files"));
+    sec.rows.push_back(DetailRow{.label = "Scope",
+                                 .value = kScopeNote,
+                                 .kind = DetailRowKind::KeyValue,
+                                 .monospace = false,
+                                 .copyValue = std::nullopt});
     if (m->health != core::SnapshotHealth::Ok) {
         sec.rows.push_back(makeSnapRow(
             "Health", std::string(to_string(m->health)) + " — restore disabled for this snapshot",
             false, DetailRowKind::Warning));
     }
     doc.sections.push_back(std::move(sec));
+
+    DetailSection advSec{.title = "Advanced & identifiers", .rows = {}, .collapsedByDefault = true};
+    advSec.rows.push_back(makeSnapRow("Id", m->id, /*monospace=*/true));
+    advSec.rows.push_back(DetailRow{.label = "Parent",
+                                    .value = m->parent.value_or("(none)"),
+                                    .kind = DetailRowKind::KeyValue,
+                                    .monospace = true,
+                                    .copyValue = m->parent});
+    doc.sections.push_back(std::move(advSec));
     return doc;
 }
 

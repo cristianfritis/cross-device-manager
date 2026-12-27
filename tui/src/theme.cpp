@@ -157,7 +157,10 @@ ftxui::Decorator Theme::decorate(Role role) const {
         case Role::Accent:
             return color(Color::Cyan);
         case Role::Nominal:
-            return color(Color::Green) | dim;
+            // Active/ordinary resting state uses the terminal's default
+            // foreground for maximum contrast and avoids implying verified
+            // hardware health via green (DESIGN.md §4.1).
+            return [](Element e) { return e; };
         case Role::Success:
             return color(Color::Green);
         case Role::Warning:

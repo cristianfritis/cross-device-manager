@@ -47,7 +47,20 @@ void DeviceListVM::setView(core::DeviceView view) {
 }
 
 void DeviceListVM::toggleView() {
-    setView(view_ == core::DeviceView::Bus ? core::DeviceView::Driver : core::DeviceView::Bus);
+    switch (view_) {
+        case core::DeviceView::Bus:
+            setView(core::DeviceView::Type);
+            break;
+        case core::DeviceView::Type:
+            setView(core::DeviceView::Connection);
+            break;
+        case core::DeviceView::Connection:
+            setView(core::DeviceView::Driver);
+            break;
+        case core::DeviceView::Driver:
+            setView(core::DeviceView::Bus);
+            break;
+    }
 }
 
 void DeviceListVM::refreshSnapshot() {
@@ -70,6 +83,9 @@ void DeviceListVM::clearRows() {
     rowName_.clear();
     rowCriticality_.clear();
     rowIsMessage_.clear();
+    rowDepth_.clear();
+    rowGroupHeading_.clear();
+    rowGroupCount_.clear();
 }
 
 void DeviceListVM::pushNonDeviceRow(std::string text, bool isMessageRow) {
@@ -79,14 +95,29 @@ void DeviceListVM::pushNonDeviceRow(std::string text, bool isMessageRow) {
     rowName_.emplace_back(std::nullopt);
     rowCriticality_.emplace_back(std::nullopt);
     rowIsMessage_.push_back(isMessageRow);
+    rowDepth_.push_back(0);
+    rowGroupHeading_.emplace_back(std::nullopt);
+    rowGroupCount_.emplace_back(std::nullopt);
+}
+
+core::Criticality DeviceListVM::criticalityForDevice(const core::Device& device) const {
+    return facts_ ? core::classifyDevice(*facts_, device.nativeId) : core::Criticality::Ordinary;
 }
 
 void DeviceListVM::appendGroup(const core::DeviceGroup& group) {
     if (group.rows.empty()) return;
-    pushNonDeviceRow(core::groupHeadingRow(group.heading), /*isMessageRow=*/false);
+    const bool collapsed = collapsedGroups_.contains(group.heading);
+    const std::string headingText =
+        core::groupHeadingRow(group.heading + " (" + std::to_string(group.rows.size()) + ")");
+    pushNonDeviceRow(headingText, /*isMessageRow=*/false);
+    rowGroupHeading_.back() = group.heading;
+    rowGroupCount_.back() = group.rows.size();
+    if (collapsed) return;
+
     for (const auto& row : group.rows) {
         const core::Device& d = snapshot_[row.deviceIndex];
-        rows_.push_back("  " + row.rowLabel);
+        std::string indent(static_cast<std::size_t>(std::max(0, row.depth)) * 2 + 2, ' ');
+        rows_.push_back(std::move(indent) + row.rowLabel);
         rowIds_.emplace_back(d.id);
         rowStatus_.emplace_back(d.status);
         // Canonical name stays unaffected by the Driver-only parent suffix.
@@ -94,9 +125,11 @@ void DeviceListVM::appendGroup(const core::DeviceGroup& group) {
         // Pure policy over the facts probed with the snapshot — no filesystem
         // work here. Without facts nothing is marked, matching how the advisory
         // guard degrades to "allowed".
-        rowCriticality_.emplace_back(facts_ ? core::classifyDevice(*facts_, d.nativeId)
-                                            : core::Criticality::Ordinary);
+        rowCriticality_.emplace_back(criticalityForDevice(d));
         rowIsMessage_.push_back(false);
+        rowDepth_.push_back(row.depth);
+        rowGroupHeading_.emplace_back(std::nullopt);
+        rowGroupCount_.emplace_back(std::nullopt);
     }
 }
 
@@ -108,10 +141,12 @@ void DeviceListVM::rebuild() {
     // fetch is observed by that event's own posted rebuild (see onModelChanged).
     if (!snapshotValid_.exchange(true)) refreshSnapshot();
 
-    const auto groups = core::groupDevices(snapshot_, index_, view_, filter_);
+    groups_ = core::groupDevices(snapshot_, index_, view_, filter_);
+    matchedCount_ = 0;
+    for (const auto& group : groups_) matchedCount_ += group.rows.size();
 
     clearRows();
-    for (const auto& group : groups) appendGroup(group);
+    for (const auto& group : groups_) appendGroup(group);
 
     if (snapshot_.empty()) {
         // "(no devices)" takes precedence over a filter on a genuinely empty
@@ -214,6 +249,56 @@ std::optional<std::string> DeviceListVM::nameForRow(int row) const {
 std::optional<core::Criticality> DeviceListVM::criticalityForRow(int row) const {
     if (row < 0 || std::cmp_greater_equal(row, rowCriticality_.size())) return std::nullopt;
     return rowCriticality_[static_cast<std::size_t>(row)];
+}
+
+int DeviceListVM::depthForRow(int row) const {
+    if (row < 0 || std::cmp_greater_equal(row, rowDepth_.size())) return 0;
+    return rowDepth_[static_cast<std::size_t>(row)];
+}
+
+std::optional<std::string> DeviceListVM::groupHeadingForRow(int row) const {
+    if (row < 0 || std::cmp_greater_equal(row, rowGroupHeading_.size())) return std::nullopt;
+    return rowGroupHeading_[static_cast<std::size_t>(row)];
+}
+
+std::optional<std::size_t> DeviceListVM::groupCountForRow(int row) const {
+    if (row < 0 || std::cmp_greater_equal(row, rowGroupCount_.size())) return std::nullopt;
+    return rowGroupCount_[static_cast<std::size_t>(row)];
+}
+
+bool DeviceListVM::isGroupCollapsed(const std::string& heading) const {
+    return collapsedGroups_.contains(heading);
+}
+
+bool DeviceListVM::toggleGroupAtRow(int row) {
+    const auto heading = groupHeadingForRow(row);
+    if (!heading) return false;
+    if (collapsedGroups_.contains(*heading)) {
+        collapsedGroups_.erase(*heading);
+    } else {
+        collapsedGroups_.insert(*heading);
+    }
+    rebuild();
+    return true;
+}
+
+std::string DeviceListVM::countSummary() const {
+    if (snapshot_.empty()) return "";
+    if (!filter_.empty()) {
+        return std::to_string(matchedCount_) + " of " + std::to_string(snapshot_.size()) +
+               " matching";
+    }
+    return std::to_string(matchedCount_) + (matchedCount_ == 1 ? " device" : " devices");
+}
+
+bool DeviceListVM::selectDeviceById(const core::DeviceId& id) {
+    for (int i = 0; std::cmp_less(i, rowIds_.size()); ++i) {
+        if (rowIds_[static_cast<std::size_t>(i)] == id) {
+            selected_ = i;
+            return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace devmgr::app

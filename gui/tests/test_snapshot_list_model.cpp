@@ -162,7 +162,7 @@ TEST(SnapshotListModelTest, PlaceholderRowIsNeverActionable) {
     ASSERT_EQ(model.rowCount(), 1);
     f.vm.selectedRef() = 0;
     EXPECT_EQ(model.data(model.index(0, 0), Qt::DisplayRole).toString().toStdString(),
-              "(no snapshots)");
+              "No snapshots yet — create one to save device and module configuration.");
     EXPECT_FALSE(f.vm.selectedRestore().has_value());
     EXPECT_FALSE(f.vm.selectedDelete().has_value());
 }

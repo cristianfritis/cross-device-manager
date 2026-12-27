@@ -67,11 +67,26 @@ struct Fixture {
     }
 };
 
-std::string rowText(const QAbstractListModel& model, int row) {
+std::string indexText(const QAbstractItemModel& model, const QModelIndex& idx) {
+    return model.data(idx, Qt::DisplayRole).toString().toStdString();
+}
+
+QModelIndex findIndexContaining(const QAbstractItemModel& model, const std::string& needle,
+                                const QModelIndex& parent = QModelIndex()) {
+    for (int i = 0; i < model.rowCount(parent); ++i) {
+        const QModelIndex idx = model.index(i, 0, parent);
+        if (indexText(model, idx).find(needle) != std::string::npos) return idx;
+        if (const QModelIndex child = findIndexContaining(model, needle, idx); child.isValid())
+            return child;
+    }
+    return {};
+}
+
+std::string rowText(const QAbstractItemModel& model, int row) {
     return model.data(model.index(row, 0), Qt::DisplayRole).toString().toStdString();
 }
 
-int rowContaining(const QAbstractListModel& model, const std::string& needle) {
+int rowContaining(const QAbstractItemModel& model, const std::string& needle) {
     for (int i = 0; i < model.rowCount(); ++i)
         if (rowText(model, i).find(needle) != std::string::npos) return i;
     return -1;
@@ -103,30 +118,20 @@ TEST(GuiR6Parity, CanonicalNameInListAndDetailMatchesTheCoreFormatter) {
     gui::DeviceListModel model(f.listVm);
     f.refreshAndPump();
 
-    const int row = rowContaining(model, canonical);
-    ASSERT_GE(row, 0) << "list did not show the canonical name";
-    // The canonical name is the PRIMARY label; the raw id/address is demoted to
-    // secondary text after it (spec: "the raw id appears only as secondary muted
-    // text"), never standing in for the name.
-    const std::string text = rowText(model, row);
+    const QModelIndex idx = findIndexContaining(model, canonical);
+    ASSERT_TRUE(idx.isValid()) << "list did not show the canonical name";
+    const std::string text = indexText(model, idx);
     EXPECT_LT(text.find(canonical), text.find("0000:c5:00.4"))
         << "canonical name is not the primary label: " << text;
     EXPECT_LT(text.find(canonical), text.find("1022:151b"))
         << "canonical name is not the primary label: " << text;
 
-    // Detail parity is structural: the Name: row is fed by the same
-    // core::displayDeviceName, and the positional address survives as its own
-    // R1 row rather than being lost now that the label is a name.
-    f.listVm.selectedRef() = row;
+    f.listVm.selectedRef() = model.flatVmRowForIndex(idx);
     const auto lines = f.detailVm.lines(f.listVm.selectedDeviceId());
     EXPECT_TRUE(lineContains(lines, "Name:", canonical));
     EXPECT_TRUE(lineContains(lines, "Address:", "0000:c5:00.4"));
 }
 
-// Scenario "GUI shows criticality text without color": the essential device
-// carries the criticality word in its DisplayRole text (list) and its Risk: row
-// (detail); the ordinary control device carries neither; and the model exposes
-// no colour role, proving the fact does not depend on colour.
 TEST(GuiR6Parity, EssentialDeviceCriticalityIsTextNotColour) {
     Fixture f;
     f.prober.next = pal::CriticalityFacts{.rootBackingPaths = {kRootDiskPath},
@@ -140,39 +145,31 @@ TEST(GuiR6Parity, EssentialDeviceCriticalityIsTextNotColour) {
     gui::DeviceListModel model(f.listVm);
     f.refreshAndPump();
 
-    const std::string word = core::displayCriticality(core::Criticality::Essential);  // "essential"
+    const std::string word = core::displayCriticality(core::Criticality::Essential);
     ASSERT_FALSE(word.empty());
 
-    const int essentialRow = rowContaining(model, "NVMe SSD");
-    ASSERT_GE(essentialRow, 0);
-    EXPECT_NE(rowText(model, essentialRow).find(word), std::string::npos)
-        << "essential device row lacks the criticality word: " << rowText(model, essentialRow);
+    const QModelIndex essentialIdx = findIndexContaining(model, "NVMe SSD");
+    ASSERT_TRUE(essentialIdx.isValid());
+    EXPECT_NE(indexText(model, essentialIdx).find(word), std::string::npos)
+        << "essential device row lacks the criticality word: " << indexText(model, essentialIdx);
 
-    // No colour this cycle: the fact rides in the DisplayRole text and the model
-    // offers no decoration/foreground role to carry it instead.
-    const QModelIndex idx = model.index(essentialRow, 0);
-    EXPECT_FALSE(model.data(idx, Qt::DecorationRole).isValid());
-    EXPECT_FALSE(model.data(idx, Qt::ForegroundRole).isValid());
+    EXPECT_FALSE(model.data(essentialIdx, Qt::DecorationRole).isValid());
+    EXPECT_FALSE(model.data(essentialIdx, Qt::ForegroundRole).isValid());
 
-    // The device the guard would allow carries no criticality word at all.
-    const int ordinaryRow = rowContaining(model, "Audio Coprocessor");
-    ASSERT_GE(ordinaryRow, 0);
-    EXPECT_EQ(rowText(model, ordinaryRow).find(word), std::string::npos);
+    const QModelIndex ordinaryIdx = findIndexContaining(model, "Audio Coprocessor");
+    ASSERT_TRUE(ordinaryIdx.isValid());
+    EXPECT_EQ(indexText(model, ordinaryIdx).find(word), std::string::npos);
 
-    // Detail names the same risk in words.
-    f.listVm.selectedRef() = essentialRow;
+    f.listVm.selectedRef() = model.flatVmRowForIndex(essentialIdx);
     EXPECT_TRUE(lineContains(f.detailVm.lines(f.listVm.selectedDeviceId()), "Risk:", word));
 }
 
-// The same parity holds for the Modules list: a curated-essential module carries
-// the criticality word; an ordinary one does not. Both read the SAME
-// ModulesVM::criticalityForRow the TUI marker reads.
 TEST(GuiR6Parity, EssentialModuleCriticalityIsTextInTheModuleList) {
     Fixture f;
     f.pal.seedLoadedModule(core::LoadedModule{.name = "amdgpu", .sizeBytes = 1, .refCount = 0});
     f.pal.seedLoadedModule(core::LoadedModule{.name = "uvcvideo", .sizeBytes = 1, .refCount = 0});
     app::ModulesVM modulesVm{f.facade, f.bus, f.scheduler, f.dispatcher};
-    gui::ModuleListModel model(modulesVm);  // ctor rebuilds from the seeded modules
+    gui::ModuleListModel model(modulesVm);
 
     const std::string word = core::displayCriticality(core::Criticality::Essential);
     const int amdgpuRow = rowContaining(model, "amdgpu");
@@ -185,9 +182,6 @@ TEST(GuiR6Parity, EssentialModuleCriticalityIsTextInTheModuleList) {
     EXPECT_EQ(rowText(model, uvcRow).find(word), std::string::npos);
 }
 
-// Checkpoint 4.1: undecorated Qt model rows match the complete DeviceListVM
-// strings the TUI consumes (headings + device rows, no truncation) in both Bus
-// and Driver views using distinct USB names and no criticality badge.
 TEST(GuiR6Parity, UndecoratedQtModelRowsMatchVmStringsInBusAndDriver) {
     Fixture f;
     auto parent = device("usb-p", core::BusType::Usb, "Fixture Root Hub",
@@ -203,26 +197,26 @@ TEST(GuiR6Parity, UndecoratedQtModelRowsMatchVmStringsInBusAndDriver) {
     gui::DeviceListModel model(f.listVm);
     f.refreshAndPump();
 
-    // Bus view: exact 1:1 row parity with DeviceListVM::rowsRef(), no suffix.
-    ASSERT_EQ(model.rowCount(), static_cast<int>(f.listVm.rowsRef().size()));
-    for (int i = 0; i < model.rowCount(); ++i) {
-        EXPECT_EQ(rowText(model, i), f.listVm.rowsRef()[static_cast<std::size_t>(i)]);
-        EXPECT_EQ(rowText(model, i).find(" — "), std::string::npos);
+    // Bus view: collapsible USB group with 2 child devices, no Driver parent suffix.
+    ASSERT_EQ(model.rowCount(), 1);
+    const QModelIndex usbGroup = model.index(0, 0);
+    EXPECT_EQ(indexText(model, usbGroup), "USB (2)");
+    ASSERT_EQ(model.rowCount(usbGroup), 2);
+    for (int i = 0; i < model.rowCount(usbGroup); ++i) {
+        EXPECT_EQ(indexText(model, model.index(i, 0, usbGroup)).find(" — "), std::string::npos);
     }
 
-    // Driver view: exact 1:1 row parity with DeviceListVM::rowsRef(), parent omitted,
-    // child suffixed, and detail Name: stays canonical.
+    // Driver view: usbhid group with 1 suffixed child row; detail Name stays canonical.
     f.listVm.setView(core::DeviceView::Driver);
-    ASSERT_EQ(model.rowCount(), static_cast<int>(f.listVm.rowsRef().size()));
-    ASSERT_EQ(model.rowCount(), 2);  // "── usbhid ──" + suffixed child row
-    for (int i = 0; i < model.rowCount(); ++i) {
-        EXPECT_EQ(rowText(model, i), f.listVm.rowsRef()[static_cast<std::size_t>(i)]);
-    }
-    EXPECT_EQ(rowText(model, 0), "── usbhid ──");
-    EXPECT_NE(rowText(model, 1).find("Fixture HID Interface — Fixture Root Hub"),
+    ASSERT_EQ(model.rowCount(), 1);
+    const QModelIndex drvGroup = model.index(0, 0);
+    EXPECT_EQ(indexText(model, drvGroup), "usbhid (1)");
+    ASSERT_EQ(model.rowCount(drvGroup), 1);
+    const QModelIndex childIdx = model.index(0, 0, drvGroup);
+    EXPECT_NE(indexText(model, childIdx).find("Fixture HID Interface — Fixture Root Hub"),
               std::string::npos);
 
-    f.listVm.selectedRef() = 1;
+    f.listVm.selectedRef() = model.flatVmRowForIndex(childIdx);
     const auto lines = f.detailVm.lines(f.listVm.selectedDeviceId());
     EXPECT_TRUE(lineContains(lines, "Name:", "Fixture HID Interface"));
     for (const auto& l : lines) {

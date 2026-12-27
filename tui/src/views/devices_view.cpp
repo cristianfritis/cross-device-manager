@@ -14,11 +14,21 @@ namespace {
 std::vector<LegendEntry> devicesLegend(bool diagnosable) {
     std::vector<LegendEntry> keys{
         {"/=filter", "/=filt"}, "v=view", {"r=refresh", "r=ref"}, {"e=enable/disable", "e=en/dis"},
-        {"U=unbind", "U=unb"},  "B=bind",
+        {"U=unbind", "U=unb"},  "B=bind", {"[/]=width", "[]"},
     };
     if (diagnosable) keys.emplace_back("i=diagnostics", "i=diag");
     keys.emplace_back("q=quit");
     return keys;
+}
+
+std::string markerLegendLine(const Theme& theme) {
+    const std::string active = std::string(render::glyph(render::Glyph::Enabled, theme));
+    const std::string disabled = std::string(render::glyph(render::Glyph::Disabled, theme));
+    const std::string err = std::string(render::glyph(render::Glyph::Unsigned, theme));
+    const std::string ess = std::string(render::glyph(render::Glyph::Essential, theme));
+    const std::string imp = std::string(render::glyph(render::Glyph::Important, theme));
+    return " Markers: " + ess + " essential  " + imp + " in-use  " + active + " active  " +
+           disabled + " disabled  " + err + " error";
 }
 }  // namespace
 
@@ -57,16 +67,20 @@ ftxui::Element renderDevicesView(DevicesView v, const Theme& theme) {
         top.push_back(std::move(banner));
     }
     top.push_back(render::hsep(theme));
+    Elements leftBody = {std::move(v.filterInput)};
+    if (!v.countSummary.empty()) {
+        leftBody.push_back(render::elidedText(" " + v.countSummary, theme) |
+                           theme.decorate(Role::Muted));
+    }
+    leftBody.push_back(render::hsep(theme));
+    leftBody.push_back(render::scrollFrame(std::move(v.deviceList), theme));
     top.push_back(hbox({
-                      render::regionFrame(vbox({
-                                              std::move(v.filterInput),
-                                              render::hsep(theme),
-                                              render::scrollFrame(std::move(v.deviceList), theme),
-                                          }) | size(WIDTH, EQUAL, v.leftPaneWidth),
-                                          theme),
+                      render::regionFrame(
+                          vbox(std::move(leftBody)) | size(WIDTH, EQUAL, v.leftPaneWidth), theme),
                       render::regionFrame(std::move(v.detail), theme) | flex,
                   }) |
                   flex);
+    top.push_back(render::elidedText(markerLegendLine(theme), theme) | theme.decorate(Role::Muted));
     if (diagnosable && v.showDiagnostics) {
         top.push_back(render::hsep(theme));
         top.push_back(text(" -- Diagnostics -- ") | theme.decorate(Role::Muted));

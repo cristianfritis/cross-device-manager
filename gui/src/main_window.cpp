@@ -19,6 +19,7 @@
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QIcon>
 #include <QInputDialog>
 #include <QItemSelectionModel>
@@ -40,6 +41,7 @@
 #include <QTextEdit>
 #include <QToolBar>
 #include <QToolButton>
+#include <QTreeView>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -67,13 +69,13 @@ constexpr int kMinDetailPaneWidth = 240;
 constexpr int kTabularTargetChars = 56;
 constexpr int kTabularChromeAllowance = 36;
 constexpr int kCopyFeedbackMs = 3000;
-constexpr int kDevicesLeftPercent = 35;
-constexpr int kTabularLeftFloorPercent = 48;
+constexpr int kDevicesLeftPercent = 38;
+constexpr int kTabularLeftFloorPercent = 52;
 constexpr int kPercentBase = 100;
 
 // NOLINTBEGIN(cppcoreguidelines-owning-memory)
-void appendDetailRow(QTreeWidget& tree, const app::DetailRow& row, const QFont& fixedFont) {
-    auto* item = new QTreeWidgetItem(&tree);
+void appendDetailRow(QTreeWidgetItem* parent, const app::DetailRow& row, const QFont& fixedFont) {
+    auto* item = new QTreeWidgetItem(parent);
     const bool unlabeled = row.label.empty();
     if (unlabeled) {
         item->setText(0, QString::fromStdString(row.value));
@@ -95,8 +97,26 @@ void appendDetailRow(QTreeWidget& tree, const app::DetailRow& row, const QFont& 
     }
 }
 
-void renderDetailDocument(QTreeWidget& tree, const app::DetailDocument& doc) {
+void renderDetailDocument(QTreeWidget& tree, QWidget* headerWidget, QLabel* titleLabel,
+                          QLabel* badgesLabel, const app::DetailDocument& doc) {
     tree.clear();
+    if (headerWidget != nullptr && titleLabel != nullptr && badgesLabel != nullptr) {
+        if (doc.headerTitle.has_value() && !doc.headerTitle->empty() &&
+            !doc.emptyMessage.has_value()) {
+            titleLabel->setText(QString::fromStdString(*doc.headerTitle));
+            QString badgeLine;
+            for (const auto& b : doc.headerBadges) {
+                if (!badgeLine.isEmpty()) badgeLine += QStringLiteral("  ·  ");
+                badgeLine += QStringLiteral("[%1]").arg(QString::fromStdString(b));
+            }
+            badgesLabel->setText(badgeLine);
+            badgesLabel->setVisible(!badgeLine.isEmpty());
+            headerWidget->setVisible(true);
+        } else {
+            headerWidget->setVisible(false);
+        }
+    }
+
     if (doc.emptyMessage.has_value()) {
         auto* item = new QTreeWidgetItem(&tree);
         item->setText(0, QString::fromStdString(*doc.emptyMessage));
@@ -115,13 +135,25 @@ void renderDetailDocument(QTreeWidget& tree, const app::DetailDocument& doc) {
         if (!section.title.empty()) {
             auto* header = new QTreeWidgetItem(&tree);
             header->setText(0, QString::fromStdString(section.title));
-            header->setFirstColumnSpanned(true);
             header->setFlags(Qt::ItemIsEnabled);
             header->setFont(0, headerFont);
+            for (const auto& row : section.rows) appendDetailRow(header, row, fixedFont);
+            header->setExpanded(!section.collapsedByDefault);
+        } else {
+            for (const auto& row : section.rows) {
+                auto* item = new QTreeWidgetItem(&tree);
+                item->setText(0, QString::fromStdString(row.label));
+                item->setText(1, QString::fromStdString(row.value));
+                if (row.monospace) item->setFont(1, fixedFont);
+                item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+                if (row.copyValue.has_value() && !row.copyValue->empty()) {
+                    item->setData(0, kCopyValueRole, QString::fromStdString(*row.copyValue));
+                }
+            }
         }
-        for (const auto& row : section.rows) appendDetailRow(tree, row, fixedFont);
     }
     tree.resizeColumnToContents(0);
+    if (tree.columnWidth(0) < 175) tree.setColumnWidth(0, 175);
 }
 // NOLINTEND(cppcoreguidelines-owning-memory)
 
@@ -489,6 +521,9 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     auto* viewLabel = new QLabel(QStringLiteral("View:"));
     viewCombo_ = new QComboBox;
     viewCombo_->addItem(QStringLiteral("Bus"), static_cast<int>(core::DeviceView::Bus));
+    viewCombo_->addItem(QStringLiteral("Type"), static_cast<int>(core::DeviceView::Type));
+    viewCombo_->addItem(QStringLiteral("Connection"),
+                        static_cast<int>(core::DeviceView::Connection));
     viewCombo_->addItem(QStringLiteral("Driver"), static_cast<int>(core::DeviceView::Driver));
     viewCombo_->setAccessibleName(QStringLiteral("Device view"));
     viewCombo_->setFocusPolicy(Qt::StrongFocus);
@@ -503,6 +538,14 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
         listVm_.setView(static_cast<core::DeviceView>(data.toInt()));
     });
 
+    devicesCountLabel_ = new QLabel;
+    devicesCountLabel_->setAccessibleName(QStringLiteral("Device count"));
+    {
+        QPalette pal = devicesCountLabel_->palette();
+        pal.setColor(QPalette::WindowText, pal.color(QPalette::PlaceholderText));
+        devicesCountLabel_->setPalette(pal);
+    }
+
     auto* filterRow = new QWidget;
     auto* filterRowLayout = new QHBoxLayout(filterRow);
     filterRowLayout->setContentsMargins(0, 0, 0, 0);
@@ -511,9 +554,15 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     filterRowLayout->addWidget(viewCombo_, 0);
 
     model_ = new DeviceListModel(listVm_, this);
-    listView_ = new QListView;
+    listView_ = new QTreeView;
     listView_->setModel(model_);
+    listView_->setHeaderHidden(true);
+    listView_->setRootIsDecorated(true);
+    listView_->setItemsExpandable(true);
+    listView_->setUniformRowHeights(true);
+    listView_->setAnimated(false);
     listView_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    listView_->expandAll();
 
     // Same action doubles as the list's context menu — but only when the
     // platform implements it. A verb excluded from the toolbar must not
@@ -527,8 +576,8 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     listView_->addAction(copyDeviceIdentityAction_);
     listView_->setContextMenuPolicy(Qt::ActionsContextMenu);
 
-    detailTree_ = new QTreeWidget;
-    configureDetailTree(detailTree_, devicesCopyValueAction_, /*includeDeviceIdCopy=*/true);
+    devicesDetail_ = makeDetailPanel(devicesCopyValueAction_, /*includeDeviceIdCopy=*/true);
+    detailTree_ = devicesDetail_.tree;
 
     // devmgrd owns every mutation verb on this page and the disabled-state
     // overlay behind its rows, so an unreachable daemon is explained here too
@@ -547,10 +596,11 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     auto* leftLayout = new QVBoxLayout(left);
     leftLayout->setContentsMargins(0, 0, 0, 0);
     leftLayout->addWidget(filterRow);
+    leftLayout->addWidget(devicesCountLabel_);
     leftLayout->addWidget(listView_);
 
     devicesSplitter_ = new QSplitter;
-    configureSplitterPanes(devicesSplitter_, left, detailTree_);
+    configureSplitterPanes(devicesSplitter_, left, devicesDetail_.container);
 
     auto* devicesPage = new QWidget;
     auto* devicesPageLayout = new QVBoxLayout(devicesPage);
@@ -559,7 +609,8 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     devicesPageLayout->addWidget(devicesDiagnosticLabel_);
     devicesPageLayout->addWidget(devicesSplitter_, 1);
 
-    // Modules page: full-width banner above splitter; filter + list left, detail right.
+    // Modules page: full-width banner above splitter; filter + real 5-column table left, detail
+    // right.
     const AvailabilityBanner modulesBanner = makeAvailabilityBanner();
     modulesBannerRow_ = modulesBanner.row;
     bannerLabel_ = modulesBanner.label;
@@ -569,23 +620,48 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
             [this](bool) { updateModulesDisclosure(); });
     moduleFilterEdit_ = new QLineEdit;
     moduleFilterEdit_->setPlaceholderText(QStringLiteral("filter modules…"));
+    moduleFilterEdit_->setClearButtonEnabled(true);
     connect(moduleFilterEdit_, &QLineEdit::textChanged, this,
             [this](const QString& text) { modulesVm_.setFilter(text.toStdString()); });
+    modulesCountLabel_ = new QLabel;
+    modulesCountLabel_->setAccessibleName(QStringLiteral("Module count"));
+    {
+        QPalette pal = modulesCountLabel_->palette();
+        pal.setColor(QPalette::WindowText, pal.color(QPalette::PlaceholderText));
+        modulesCountLabel_->setPalette(pal);
+    }
+
+    auto* modulesFilterRow = new QWidget;
+    auto* modulesFilterLayout = new QHBoxLayout(modulesFilterRow);
+    modulesFilterLayout->setContentsMargins(0, 0, 0, 0);
+    modulesFilterLayout->addWidget(moduleFilterEdit_, 1);
+    modulesFilterLayout->addWidget(modulesCountLabel_, 0);
+
     moduleModel_ = new ModuleListModel(modulesVm_, this);
-    modulesView_ = new QListView;
+    modulesView_ = new QTreeView;
     modulesView_->setModel(moduleModel_);
+    modulesView_->setRootIsDecorated(false);
+    modulesView_->setItemsExpandable(false);
+    modulesView_->setUniformRowHeights(true);
+    modulesView_->setAlternatingRowColors(true);
+    modulesView_->setSelectionBehavior(QAbstractItemView::SelectRows);
     modulesView_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    modulesView_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    moduleDetailTree_ = new QTreeWidget;
-    configureDetailTree(moduleDetailTree_, modulesCopyValueAction_, /*includeDeviceIdCopy=*/false);
+    modulesView_->header()->setStretchLastSection(true);
+    modulesView_->setColumnWidth(ModuleListModel::kColName, 195);
+    modulesView_->setColumnWidth(ModuleListModel::kColSigned, 110);
+    modulesView_->setColumnWidth(ModuleListModel::kColRef, 44);
+    modulesView_->setColumnWidth(ModuleListModel::kColSize, 72);
+
+    modulesDetail_ = makeDetailPanel(modulesCopyValueAction_, /*includeDeviceIdCopy=*/false);
+    moduleDetailTree_ = modulesDetail_.tree;
 
     auto* modulesLeft = new QWidget;
     auto* modulesLeftLayout = new QVBoxLayout(modulesLeft);
     modulesLeftLayout->setContentsMargins(0, 0, 0, 0);
-    modulesLeftLayout->addWidget(moduleFilterEdit_);
+    modulesLeftLayout->addWidget(modulesFilterRow);
     modulesLeftLayout->addWidget(modulesView_);
     modulesSplitter_ = new QSplitter;
-    configureSplitterPanes(modulesSplitter_, modulesLeft, moduleDetailTree_);
+    configureSplitterPanes(modulesSplitter_, modulesLeft, modulesDetail_.container);
 
     auto* modulesPage = new QWidget;
     auto* modulesPageLayout = new QVBoxLayout(modulesPage);
@@ -607,20 +683,29 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     requestBannerLabel_->setVisible(false);  // shown only while requestBanner() is non-empty
     styleAsWarning(*requestBannerLabel_);
     updateModel_ = new UpdateListModel(updatesVm_, this);
-    updatesView_ = new QListView;
+    updatesView_ = new QTreeView;
     updatesView_->setModel(updateModel_);
+    updatesView_->setRootIsDecorated(true);
+    updatesView_->setItemsExpandable(true);
+    updatesView_->setUniformRowHeights(true);
+    updatesView_->setAlternatingRowColors(true);
+    updatesView_->setSelectionBehavior(QAbstractItemView::SelectRows);
     updatesView_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    updatesView_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    updatesView_->header()->setStretchLastSection(true);
+    updatesView_->setColumnWidth(UpdateListModel::kColComponent, 220);
+    updatesView_->setColumnWidth(UpdateListModel::kColProvider, 64);
+    updatesView_->setColumnWidth(UpdateListModel::kColVersion, 145);
+    updatesView_->expandAll();
 
     // Same action doubles as the list's context menu.
     updatesView_->addAction(installUpdateAction_);
     updatesView_->setContextMenuPolicy(Qt::ActionsContextMenu);
 
-    updatesDetailTree_ = new QTreeWidget;
-    configureDetailTree(updatesDetailTree_, updatesCopyValueAction_, /*includeDeviceIdCopy=*/false);
+    updatesDetail_ = makeDetailPanel(updatesCopyValueAction_, /*includeDeviceIdCopy=*/false);
+    updatesDetailTree_ = updatesDetail_.tree;
 
     updatesSplitter_ = new QSplitter;
-    configureSplitterPanes(updatesSplitter_, updatesView_, updatesDetailTree_);
+    configureSplitterPanes(updatesSplitter_, updatesView_, updatesDetail_.container);
 
     auto* updatesPage = new QWidget;
     auto* updatesPageLayout = new QVBoxLayout(updatesPage);
@@ -658,9 +743,8 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     snapshotsView_->addAction(diffSnapshotAction_);
     snapshotsView_->setContextMenuPolicy(Qt::ActionsContextMenu);
 
-    snapshotsDetailTree_ = new QTreeWidget;
-    configureDetailTree(snapshotsDetailTree_, snapshotsCopyValueAction_,
-                        /*includeDeviceIdCopy=*/false);
+    snapshotsDetail_ = makeDetailPanel(snapshotsCopyValueAction_, /*includeDeviceIdCopy=*/false);
+    snapshotsDetailTree_ = snapshotsDetail_.tree;
 
     // Read-only diff view, fixed font so the shared fixed-column diff rows line
     // up exactly as they do in the terminal.
@@ -670,13 +754,23 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     snapshotDiffView_->setAccessibleName(QStringLiteral("Snapshot differences"));
 
     snapshotsDetailStack_ = new QStackedWidget;
-    snapshotsDetailStack_->addWidget(snapshotsDetailTree_);
+    snapshotsDetailStack_->addWidget(snapshotsDetail_.container);
     snapshotsDetailStack_->addWidget(snapshotDiffView_);
+
+    snapshotScopeLabel_ = new QLabel(QString::fromStdString(app::SnapshotsVM::scopeNote()));
+    snapshotScopeLabel_->setWordWrap(true);
+    snapshotScopeLabel_->setAccessibleName(QStringLiteral("Snapshot backup scope"));
+    {
+        QPalette pal = snapshotScopeLabel_->palette();
+        pal.setColor(QPalette::WindowText, pal.color(QPalette::PlaceholderText));
+        snapshotScopeLabel_->setPalette(pal);
+    }
 
     auto* snapshotsLeft = new QWidget;
     auto* snapshotsLeftLayout = new QVBoxLayout(snapshotsLeft);
     snapshotsLeftLayout->setContentsMargins(0, 0, 0, 0);
     snapshotsLeftLayout->addWidget(snapshotFilterEdit_);
+    snapshotsLeftLayout->addWidget(snapshotScopeLabel_);
     snapshotsLeftLayout->addWidget(snapshotsView_);
 
     // Guidance sits under both panes: it belongs to the last restore, not to
@@ -734,22 +828,22 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
     snapshotsDetailTree_->setAccessibleName(QStringLiteral("Snapshot details"));
 
     // Rows elide long values so a wide name/reason/path never pushes the layout
-    // (DESIGN.md §2.4); the full value stays reachable in the detail pane, which
-    // renders the VM's complete lines. Explicit here so intent is testable even
-    // though ElideRight is the item-view default.
-    for (QListView* view : {listView_, modulesView_, updatesView_, snapshotsView_}) {
+    // (DESIGN.md §2.4); the full value stays reachable in the detail pane.
+    for (QAbstractItemView* view :
+         {static_cast<QAbstractItemView*>(listView_), static_cast<QAbstractItemView*>(modulesView_),
+          static_cast<QAbstractItemView*>(updatesView_),
+          static_cast<QAbstractItemView*>(snapshotsView_)}) {
         view->setTextElideMode(Qt::ElideRight);
-        view->setWordWrap(false);
     }
+    snapshotsView_->setWordWrap(false);
+    listView_->setWordWrap(false);
+    modulesView_->setWordWrap(false);
+    updatesView_->setWordWrap(false);
 
-    // ...with one exception, on the three tabs a platform can leave wholly
-    // unsupported: there the shared sentence IS the row, and eliding prose that
-    // has no detail-pane entry to fall back to would leave it unreadable, while
-    // leaving it unwrapped left it readable only by scrolling (task 12.4/12b).
-    // The delegate wraps the row the model marks prose and nothing else, so the
-    // elide above still governs every data row. Devices is not in the list: it
-    // always has a real enumerator, so it has no prose row to wrap.
-    for (QListView* view : {modulesView_, updatesView_, snapshotsView_})
+    // ProseRowDelegate wraps wholly-unsupported prose rows while keeping data rows elided.
+    for (QAbstractItemView* view : {static_cast<QAbstractItemView*>(modulesView_),
+                                    static_cast<QAbstractItemView*>(updatesView_),
+                                    static_cast<QAbstractItemView*>(snapshotsView_)})
         view->setItemDelegate(new ProseRowDelegate(view));
 
     // Keyboard shortcuts (DESIGN.md §10 keyboard-complete operation): tab
@@ -821,27 +915,29 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
         }
     });
 
-    // View selection mirrors the VM (headers can't be selected — model flags).
+    // View selection mirrors the VM via hierarchical <-> flat row mapping.
     connect(listView_->selectionModel(), &QItemSelectionModel::currentChanged, this,
             [this](const QModelIndex& current, const QModelIndex&) {
-                if (current.isValid()) listVm_.selectedRef() = current.row();
+                if (current.isValid()) {
+                    const int flatRow = model_->flatVmRowForIndex(current);
+                    if (flatRow >= 0) listVm_.selectedRef() = flatRow;
+                }
                 updateDetailPane();
                 updateActionPresentation();
             });
-    // After a rebuild the VM has re-resolved the selection by DeviceId; the
-    // reset cleared the view's currentIndex, so re-apply the VM's row and
-    // rebuild the detail pane (properties may have changed under the same id).
+    // After a rebuild the VM has re-resolved the selection by DeviceId; expand
+    // the collapsible tree, update the match counter, and re-apply selection.
     connect(model_, &QAbstractItemModel::modelReset, this, [this] {
         if (const int idx = viewCombo_->findData(static_cast<int>(listVm_.view()));
             idx >= 0 && viewCombo_->currentIndex() != idx) {
             const QSignalBlocker blocker(viewCombo_);
             viewCombo_->setCurrentIndex(idx);
         }
+        listView_->expandAll();
+        updateDevicesCountLabel();
         syncSelectionFromVm();
         updateDetailPane();
         updateActionPresentation();
-        // A device-side reset is also how a daemon outage (or its recovery)
-        // reaches this page, so the note follows the list it explains.
         if (tabs_->currentIndex() == 0) updateDevicesBannerLabel();
     });
 
@@ -851,10 +947,27 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
                 updateModuleDetailPane();
                 updateActionPresentation();
             });
-    connect(moduleModel_, &QAbstractItemModel::modelReset, this, [this] {
+    auto syncProsePresentation = [](QTreeView* view) {
+        auto* m = view->model();
+        const bool proseOnly =
+            m != nullptr && m->rowCount() == 1 && m->index(0, 0).data(kProseRowRole).toBool();
+        view->setHeaderHidden(proseOnly);
+        view->setUniformRowHeights(!proseOnly);
+        if (m != nullptr) {
+            for (int c = 1; c < m->columnCount(); ++c) view->setColumnHidden(c, proseOnly);
+            view->header()->setSectionResizeMode(
+                0, proseOnly ? QHeaderView::Stretch : QHeaderView::Interactive);
+        }
+        view->setHorizontalScrollBarPolicy(proseOnly ? Qt::ScrollBarAlwaysOff
+                                                     : Qt::ScrollBarAsNeeded);
+    };
+    syncProsePresentation(modulesView_);
+    syncProsePresentation(updatesView_);
+
+    connect(moduleModel_, &QAbstractItemModel::modelReset, this, [this, syncProsePresentation] {
+        syncProsePresentation(modulesView_);
+        updateModulesCountLabel();
         updateModuleDetailPane();
-        // Module-side resets must not re-run the Devices-tab criticality probe
-        // (reads /proc/self/mounts + sysfs) — Phase 5 review F-1.
         if (tabs_->currentIndex() == 1) {
             updateActionPresentation();
             updateModulesBannerLabel();
@@ -863,14 +976,21 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
 
     connect(updatesView_->selectionModel(), &QItemSelectionModel::currentChanged, this,
             [this](const QModelIndex& current, const QModelIndex&) {
-                if (current.isValid()) updatesVm_.selectedRef() = current.row();
+                if (current.isValid()) {
+                    const int flatRow = updateModel_->flatVmRowForIndex(current);
+                    if (flatRow >= 0) updatesVm_.selectedRef() = flatRow;
+                }
                 updateUpdatesDetailPane();
                 updateActionPresentation();
             });
-    connect(updateModel_, &QAbstractItemModel::modelReset, this, [this] {
+    connect(updateModel_, &QAbstractItemModel::modelReset, this, [this, syncProsePresentation] {
+        syncProsePresentation(updatesView_);
+        updatesView_->expandAll();
+        for (int r = 0; r < updateModel_->rowCount(); ++r) {
+            updatesView_->setFirstColumnSpanned(r, {}, true);
+        }
+        syncUpdatesSelectionFromVm();
         updateUpdatesDetailPane();
-        // Update-side resets must not re-run the Devices/Modules-tab logic —
-        // Phase 5 review F-1, extended to the Updates tab.
         if (tabs_->currentIndex() == 2) updateActionPresentation();
     });
 
@@ -933,14 +1053,16 @@ MainWindow::MainWindow(app::ApplicationFacade& facade, app::DeviceListVM& listVm
         }
     });
 
+    updateDevicesCountLabel();
+    updateModulesCountLabel();
+    for (int r = 0; r < updateModel_->rowCount(); ++r) {
+        updatesView_->setFirstColumnSpanned(r, {}, true);
+    }
     updateDetailPane();  // "(no device selected)" until something is chosen
     updateModuleDetailPane();
     updateUpdatesDetailPane();
     updateSnapshotsDetailPane();
     updateActionPresentation();
-    // Devices is the tab the window opens on, so `currentChanged` never fires
-    // for it and its note would stay unpainted until the user left and came
-    // back — the daemon can already be unreachable at construction.
     updateDevicesBannerLabel();
 }
 // NOLINTEND(readability-function-cognitive-complexity)
@@ -967,35 +1089,64 @@ bool MainWindow::askConfirm(const QString& prompt) {
 
 void MainWindow::syncSelectionFromVm() {
     const int row = listVm_.selectedRef();
-    if (row >= 0 && row < model_->rowCount() && !listVm_.isHeader(row)) {
-        listView_->setCurrentIndex(model_->index(row, 0));
+    const QModelIndex idx =
+        (row >= 0 && !listVm_.isHeader(row)) ? model_->indexForFlatVmRow(row) : QModelIndex{};
+    if (idx.isValid()) {
+        listView_->setCurrentIndex(idx);
+        listView_->scrollTo(idx);
     } else {
         listView_->clearSelection();
         listView_->setCurrentIndex(QModelIndex{});
     }
 }
 
+void MainWindow::syncUpdatesSelectionFromVm() {
+    const int row = updatesVm_.selectedRef();
+    const QModelIndex idx = (row >= 0 && !updatesVm_.isHeader(row))
+                                ? updateModel_->indexForFlatVmRow(row)
+                                : QModelIndex{};
+    if (idx.isValid()) {
+        updatesView_->setCurrentIndex(idx);
+    }
+}
+
+void MainWindow::updateDevicesCountLabel() {
+    const std::string summary = listVm_.countSummary();
+    devicesCountLabel_->setText(QString::fromStdString(summary));
+    devicesCountLabel_->setVisible(!summary.empty());
+}
+
+void MainWindow::updateModulesCountLabel() {
+    const std::string summary = modulesVm_.countSummary();
+    modulesCountLabel_->setText(QString::fromStdString(summary));
+    modulesCountLabel_->setVisible(!summary.empty());
+}
+
 void MainWindow::updateDetailPane() {
-    renderDetailDocument(*detailTree_, detailVm_.detailDocument(listVm_.selectedDeviceId()));
+    renderDetailDocument(*detailTree_, devicesDetail_.header, devicesDetail_.title,
+                         devicesDetail_.badges,
+                         detailVm_.detailDocument(listVm_.selectedDeviceId()));
     updateDetailCopyAction(detailTree_, devicesCopyValueAction_);
 }
 
 void MainWindow::updateModuleDetailPane() {
-    renderDetailDocument(*moduleDetailTree_, modulesVm_.detailDocument());
+    renderDetailDocument(*moduleDetailTree_, modulesDetail_.header, modulesDetail_.title,
+                         modulesDetail_.badges, modulesVm_.detailDocument());
     updateDetailCopyAction(moduleDetailTree_, modulesCopyValueAction_);
 }
 
 void MainWindow::updateUpdatesDetailPane() {
-    renderDetailDocument(*updatesDetailTree_, updatesVm_.detailDocument());
+    renderDetailDocument(*updatesDetailTree_, updatesDetail_.header, updatesDetail_.title,
+                         updatesDetail_.badges, updatesVm_.detailDocument());
     updateDetailCopyAction(updatesDetailTree_, updatesCopyValueAction_);
 }
 
 void MainWindow::updateSnapshotsDetailPane() {
     // Diff pane wins while it is open; it names the snapshot it belongs to so
     // moving the selection cannot silently re-label it.
-    snapshotsDetailStack_->setCurrentWidget(snapshotDiffPaneRequested_
-                                                ? static_cast<QWidget*>(snapshotDiffView_)
-                                                : static_cast<QWidget*>(snapshotsDetailTree_));
+    snapshotsDetailStack_->setCurrentWidget(
+        snapshotDiffPaneRequested_ ? static_cast<QWidget*>(snapshotDiffView_)
+                                   : static_cast<QWidget*>(snapshotsDetail_.container));
     if (snapshotDiffPaneRequested_) {
         QString text = QStringLiteral("Differences: %1 -> current state\n\n")
                            .arg(QString::fromStdString(core::snapshotShortId(snapshotDiffForId_)));
@@ -1013,7 +1164,8 @@ void MainWindow::updateSnapshotsDetailPane() {
     snapshotGuidanceLabel_->setText(guidanceText.trimmed());
     snapshotGuidanceLabel_->setVisible(!guidance.empty());
 
-    renderDetailDocument(*snapshotsDetailTree_, snapshotsVm_.detailDocument());
+    renderDetailDocument(*snapshotsDetailTree_, snapshotsDetail_.header, snapshotsDetail_.title,
+                         snapshotsDetail_.badges, snapshotsVm_.detailDocument());
     updateDetailCopyAction(snapshotsDetailTree_, snapshotsCopyValueAction_);
 }
 
@@ -1033,11 +1185,53 @@ QAction* MainWindow::copyDetailValueAction(int tab) const {
 }
 
 // NOLINTBEGIN(cppcoreguidelines-owning-memory)
+MainWindow::DetailPanel MainWindow::makeDetailPanel(QAction*& copyActionOut,
+                                                    bool includeDeviceIdCopy) {
+    DetailPanel p;
+    p.container = new QWidget;
+    auto* layout = new QVBoxLayout(p.container);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(4);
+
+    p.header = new QWidget;
+    auto* headerLayout = new QVBoxLayout(p.header);
+    headerLayout->setContentsMargins(6, 4, 6, 4);
+    headerLayout->setSpacing(2);
+
+    p.title = new QLabel;
+    p.title->setWordWrap(true);
+    p.title->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    QFont titleFont = p.title->font();
+    titleFont.setBold(true);
+    if (titleFont.pointSize() > 0) titleFont.setPointSize(titleFont.pointSize() + 1);
+    p.title->setFont(titleFont);
+
+    p.badges = new QLabel;
+    p.badges->setWordWrap(true);
+    {
+        QPalette pal = p.badges->palette();
+        pal.setColor(QPalette::WindowText, pal.color(QPalette::PlaceholderText));
+        p.badges->setPalette(pal);
+    }
+
+    headerLayout->addWidget(p.title);
+    headerLayout->addWidget(p.badges);
+    p.header->setVisible(false);
+
+    p.tree = new QTreeWidget;
+    configureDetailTree(p.tree, copyActionOut, includeDeviceIdCopy);
+
+    layout->addWidget(p.header, 0);
+    layout->addWidget(p.tree, 1);
+    return p;
+}
+
 void MainWindow::configureDetailTree(QTreeWidget* tree, QAction*& copyActionOut,
                                      bool includeDeviceIdCopy) {
     tree->setColumnCount(2);
     tree->setHeaderLabels({QStringLiteral("Field"), QStringLiteral("Value")});
-    tree->setRootIsDecorated(false);
+    tree->setRootIsDecorated(true);
+    tree->setItemsExpandable(true);
     tree->setSelectionMode(QAbstractItemView::SingleSelection);
     tree->setSelectionBehavior(QAbstractItemView::SelectRows);
     tree->setWordWrap(true);
@@ -1379,11 +1573,19 @@ void MainWindow::updateActionPresentation() {
 
     const bool onModules = tab == kModulesTab;
     gateOnDaemon(loadModuleAction_, onModules, daemonUp, blockedReason);
-    gateOnDaemon(unloadModuleAction_, onModules && modulesVm_.selectedModule().has_value(),
-                 daemonUp, blockedReason);
+    const bool moduleSelected = modulesVm_.selectedModule().has_value();
+    gateOnDaemon(unloadModuleAction_, onModules && moduleSelected, daemonUp, blockedReason);
+    if (daemonUp && onModules && !moduleSelected) {
+        unloadModuleAction_->setToolTip(QStringLiteral("Select a module to unload."));
+    }
 
     const bool onUpdates = tab == kUpdatesTab;
-    installUpdateAction_->setEnabled(onUpdates && updatesVm_.selectedInstall().has_value());
+    const bool canInstall = onUpdates && updatesVm_.selectedInstall().has_value();
+    installUpdateAction_->setEnabled(canInstall);
+    installUpdateAction_->setToolTip(
+        canInstall
+            ? QString{}
+            : QStringLiteral("Select an updatable component with a local firmware cabinet."));
     refreshUpdatesAction_->setEnabled(onUpdates);
     dismissRequestAction_->setEnabled(onUpdates && !updatesVm_.requestBanner().empty());
 
@@ -1470,11 +1672,14 @@ void MainWindow::updateDeviceVerbEnablement(bool daemonUp, const QString& blocke
                                               !anySelectedDev->nativeId.empty());
     }
     if (!device) {  // not on the Devices tab, or no device selected
+        const QString reason = !daemonUp ? blockedReason : QStringLiteral("Select a device first.");
         toggleAction_->setEnabled(false);
         toggleAction_->setText(QStringLiteral("Disable"));
-        toggleAction_->setToolTip({});
+        toggleAction_->setToolTip(reason);
         unbindAction_->setEnabled(false);
+        unbindAction_->setToolTip(reason);
         bindAction_->setEnabled(false);
+        bindAction_->setToolTip(reason);
         return;
     }
     gateOnDaemon(unbindAction_, true, daemonUp, blockedReason);

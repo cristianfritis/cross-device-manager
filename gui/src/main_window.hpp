@@ -34,6 +34,7 @@ class QTabWidget;
 class QTextEdit;
 class QToolBar;
 class QToolButton;
+class QTreeView;
 class QTreeWidget;
 
 namespace devmgr::gui {
@@ -79,25 +80,27 @@ class MainWindow final : public QMainWindow {
     ~MainWindow() override;
 
     // Test accessors (offscreen tests drive/inspect the real widgets).
-    QListView* listView() const { return listView_; }
+    QTreeView* listView() const { return listView_; }
     QTreeWidget* detailTree() const { return detailTree_; }
     QLineEdit* filterEdit() const { return filterEdit_; }
     QComboBox* viewCombo() const { return viewCombo_; }
+    QLabel* devicesCountLabel() const { return devicesCountLabel_; }
     QAction* refreshAction() const { return refreshAction_; }
     QAction* toggleAction() const { return toggleAction_; }
     QTabWidget* tabs() const { return tabs_; }
     // The one toolbar. Tests read its ordered action list to assert which verbs
     // the active tab shows, in what order, and that no separator is orphaned.
     QToolBar* toolbar() const { return toolbar_; }
-    QListView* modulesView() const { return modulesView_; }
+    QTreeView* modulesView() const { return modulesView_; }
     QTreeWidget* moduleDetailTree() const { return moduleDetailTree_; }
     QLineEdit* moduleFilterEdit() const { return moduleFilterEdit_; }
+    QLabel* modulesCountLabel() const { return modulesCountLabel_; }
     QLabel* bannerLabel() const { return bannerLabel_; }
     QAction* loadModuleAction() const { return loadModuleAction_; }
     QAction* unloadModuleAction() const { return unloadModuleAction_; }
     QAction* unbindAction() const { return unbindAction_; }
     QAction* bindAction() const { return bindAction_; }
-    QListView* updatesView() const { return updatesView_; }
+    QTreeView* updatesView() const { return updatesView_; }
     QTreeWidget* updatesDetailTree() const { return updatesDetailTree_; }
     QLabel* updatesBannerLabel() const { return updatesBannerLabel_; }
     // Disclosure for the raw backend diagnostic, and the region it reveals.
@@ -111,6 +114,7 @@ class MainWindow final : public QMainWindow {
     QListView* snapshotsView() const { return snapshotsView_; }
     QTreeWidget* snapshotsDetailTree() const { return snapshotsDetailTree_; }
     QLabel* snapshotsBannerLabel() const { return snapshotsBannerLabel_; }
+    QLabel* snapshotScopeLabel() const { return snapshotScopeLabel_; }
     // The Snapshots page's own disclosure for the devmgrd diagnostic (§13),
     // shaped exactly like the Updates one above.
     QToolButton* snapshotsDetailsButton() const { return snapshotsDetailsButton_; }
@@ -144,6 +148,9 @@ class MainWindow final : public QMainWindow {
    private:
     bool askConfirm(const QString& prompt);
     void syncSelectionFromVm();  // after modelReset: VM re-resolved by DeviceId
+    void syncUpdatesSelectionFromVm();
+    void updateDevicesCountLabel();
+    void updateModulesCountLabel();
     void updateDetailPane();
     void updateModuleDetailPane();
     void updateUpdatesDetailPane();
@@ -194,6 +201,15 @@ class MainWindow final : public QMainWindow {
     AvailabilityBanner makeAvailabilityBanner();
     void pruneAndPushPending(std::future<void> f);  // this window's own future custody
 
+    struct DetailPanel {
+        QWidget* container = nullptr;
+        QWidget* header = nullptr;
+        QLabel* title = nullptr;
+        QLabel* badges = nullptr;
+        QTreeWidget* tree = nullptr;
+    };
+    DetailPanel makeDetailPanel(QAction*& copyActionOut, bool includeDeviceIdCopy);
+
     app::ApplicationFacade& facade_;
     app::DeviceListVM& listVm_;
     app::DeviceDetailVM& detailVm_;
@@ -205,24 +221,29 @@ class MainWindow final : public QMainWindow {
     Actions actions_;
     QToolBar* toolbar_ = nullptr;       // one stable toolbar; contents follow the tab
     DeviceListModel* model_ = nullptr;  // Qt-parented to this window
-    QListView* listView_ = nullptr;
+    QTreeView* listView_ = nullptr;
     QLineEdit* filterEdit_ = nullptr;
     QComboBox* viewCombo_ = nullptr;
+    QLabel* devicesCountLabel_ = nullptr;
+    DetailPanel devicesDetail_;
     QTreeWidget* detailTree_ = nullptr;
     QAction* refreshAction_ = nullptr;
     QAction* toggleAction_ = nullptr;
     ModuleListModel* moduleModel_ = nullptr;  // Qt-parented to this window
     QTabWidget* tabs_ = nullptr;
-    QListView* modulesView_ = nullptr;
+    QTreeView* modulesView_ = nullptr;
     QLineEdit* moduleFilterEdit_ = nullptr;
+    QLabel* modulesCountLabel_ = nullptr;
     QLabel* bannerLabel_ = nullptr;
+    DetailPanel modulesDetail_;
     QTreeWidget* moduleDetailTree_ = nullptr;
     QAction* loadModuleAction_ = nullptr;
     QAction* unloadModuleAction_ = nullptr;
     QAction* unbindAction_ = nullptr;
     QAction* bindAction_ = nullptr;
     UpdateListModel* updateModel_ = nullptr;  // Qt-parented to this window
-    QListView* updatesView_ = nullptr;
+    QTreeView* updatesView_ = nullptr;
+    DetailPanel updatesDetail_;
     QTreeWidget* updatesDetailTree_ = nullptr;
     QLabel* updatesBannerLabel_ = nullptr;
     QToolButton* updatesDetailsButton_ = nullptr;
@@ -233,6 +254,8 @@ class MainWindow final : public QMainWindow {
     QAction* dismissRequestAction_ = nullptr;
     SnapshotListModel* snapshotModel_ = nullptr;  // Qt-parented to this window
     QListView* snapshotsView_ = nullptr;
+    QLabel* snapshotScopeLabel_ = nullptr;
+    DetailPanel snapshotsDetail_;
     QTreeWidget* snapshotsDetailTree_ = nullptr;
     QLabel* snapshotsBannerLabel_ = nullptr;
     QToolButton* snapshotsDetailsButton_ = nullptr;

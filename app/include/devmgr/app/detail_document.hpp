@@ -28,11 +28,18 @@ struct DetailSection {
     // Sentence-case heading; empty omits a heading row.
     std::string title;
     std::vector<DetailRow> rows;
+    // Advisory hint for collapsible tree frontends (e.g. Advanced & identifiers
+    // starts collapsed in Qt while remaining immediately expandable and copyable).
+    bool collapsedByDefault = false;
 };
 
 struct DetailDocument {
     // Set when nothing is selected; sections stays empty in that case.
     std::optional<std::string> emptyMessage;
+    // Optional prominent object title and concise status/category badges shown
+    // at the top of the detail pane on both GUI and TUI.
+    std::optional<std::string> headerTitle;
+    std::vector<std::string> headerBadges;
     std::vector<DetailSection> sections;
 
     [[nodiscard]] bool empty() const { return emptyMessage.has_value() || sections.empty(); }

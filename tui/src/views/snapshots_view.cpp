@@ -1,8 +1,10 @@
 #include "tui/src/views/snapshots_view.hpp"
 
+#include <algorithm>
 #include <string>
 #include <utility>  // std::move
 
+#include "devmgr/core/terminal_width.hpp"
 #include "tui/src/render_util.hpp"  // render::hsep, render::regionFrame
 #include "tui/src/views/detail_pane.hpp"
 #include "tui/src/views/legend.hpp"
@@ -28,21 +30,35 @@ void appendBody(SnapshotsView& v, const Theme& theme, ftxui::Elements& top) {
         return;
     }
     top.push_back(hbox({
-                      render::regionFrame(vbox({
-                                              std::move(v.filterInput),
-                                              render::hsep(theme),
-                                              render::scrollFrame(std::move(v.list), theme),
-                                          }) | size(WIDTH, EQUAL, v.leftPaneWidth),
-                                          theme),
+                      render::regionFrame(
+                          vbox({
+                              std::move(v.filterInput),
+                              render::elidedText(" Config backup only (not firmware)", theme) |
+                                  theme.decorate(Role::Muted),
+                              render::hsep(theme),
+                              render::scrollFrame(std::move(v.list), theme),
+                          }) | size(WIDTH, EQUAL, v.leftPaneWidth),
+                          theme),
                       render::regionFrame(std::move(v.detail), theme) | flex,
                   }) |
                   flex);
     // Recovery guidance for the last restore that did not fully converge
     // (snapshot-ui spec): durable, not a transient status line — it carries
-    // the safety id and the exact command back.
+    // the safety id and the exact command back. Keep its natural wrapped
+    // height (capped at 6 interior rows) so the CLI recovery command is never
+    // clipped below the fold on an 80x24 terminal.
     if (v.guidanceLines.empty()) return;
+    const auto wrapCols = static_cast<std::size_t>(std::max(1, fullInterior));
+    Elements guidanceEls;
+    for (const auto& line : v.guidanceLines) {
+        const std::string formatted = render::formatChrome(line, theme);
+        for (const auto& seg : core::wrapToWidth(formatted, wrapCols)) {
+            guidanceEls.push_back(render::elidedText(seg, theme));
+        }
+    }
+    const int contentRows = std::clamp(static_cast<int>(guidanceEls.size()), 1, 6);
     top.push_back(render::regionFrame(
-        renderWrappedLines(v.guidanceLines, {.interiorWidth = fullInterior}, theme), theme));
+        vbox(std::move(guidanceEls)) | size(HEIGHT, LESS_THAN, contentRows + 1), theme));
 }
 // `s=create…` and `h=history` carry shorter spellings because this is the
 // longest legend in the app: with the diagnostics key it wants 96 columns, and

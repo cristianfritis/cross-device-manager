@@ -229,13 +229,13 @@ TEST(SelectionTreatment, SelectedNominalRowIsNotDim) {
     EXPECT_TRUE(bar.inverted);
     EXPECT_FALSE(bar.dim);
 
-    // Unselected, the same row keeps the quiet paint.
+    // Unselected, the same row keeps high-contrast neutral foreground (not dim green).
     ftxui::Screen resting =
         renderTo(views::renderDeviceRow("nvme0n1 enabled", /*selected=*/false, /*listFocused=*/true,
                                         render::Glyph::Enabled, Role::Nominal, theme),
                  {40, 1});
-    EXPECT_EQ(resting.PixelAt(2, 0).foreground_color, ftxui::Color::Green);
-    EXPECT_TRUE(resting.PixelAt(2, 0).dim);
+    EXPECT_EQ(resting.PixelAt(2, 0).foreground_color, ftxui::Color::Default);
+    EXPECT_FALSE(resting.PixelAt(2, 0).dim);
 }
 
 // -------------------------------------------------------------------------
@@ -378,12 +378,10 @@ TEST(CriticalityBadge, MarksTheRowWithoutTouchingTheStateGlyph) {
     const std::string row = rowText(screen, 0);
     // "  " prefix, then the state glyph, then the badge, then the label.
     ASSERT_EQ(row.substr(0, 5), "  + #");
-    EXPECT_EQ(fgAt(screen, 2), ftxui::Color::Green);   // the "+" keeps nominal
-    EXPECT_EQ(fgAt(screen, 4), ftxui::Color::Yellow);  // the badge is warning
-    EXPECT_EQ(fgAt(screen, 6), ftxui::Color::Green);   // the label keeps its state colour
-    // The badge is louder than the row it marks: warning is not dimmed by the
-    // nominal row around it.
-    EXPECT_TRUE(screen.PixelAt(2, 0).dim);
+    EXPECT_EQ(fgAt(screen, 2), ftxui::Color::Default);  // the "+" keeps nominal neutral
+    EXPECT_EQ(fgAt(screen, 4), ftxui::Color::Yellow);   // the badge is warning
+    EXPECT_EQ(fgAt(screen, 6), ftxui::Color::Default);  // the label keeps nominal neutral
+    EXPECT_FALSE(screen.PixelAt(2, 0).dim);
     EXPECT_FALSE(screen.PixelAt(4, 0).dim);
 }
 

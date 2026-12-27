@@ -42,8 +42,26 @@ class UpdatesVM {
     UpdatesVM(UpdatesVM&&) = delete;
     UpdatesVM& operator=(UpdatesVM&&) = delete;
 
+    // Structured grouped row representation shared between the TUI list and
+    // the GUI multi-column collapsible tree. Separates available updates,
+    // installed firmware inventory, and DKMS modules cleanly.
+    struct UpdateRowData {
+        bool isGroupHeader = false;
+        bool isMessage = false;
+        std::string groupHeading;
+        std::size_t groupCount = 0;
+        std::string component;
+        std::string provider;
+        std::string versionText;
+        std::string statusText;
+        std::optional<UpdateRowState> state;
+        std::optional<std::pair<std::size_t, std::size_t>> ref;
+    };
+
     std::vector<std::string>& rowsRef() { return rows_; }
     int& selectedRef() { return selected_; }
+    const std::vector<UpdateRowData>& structuredRows() const { return rowData_; }
+    bool isHeader(int row) const;
     void rebuild();  // UI thread: snapshot → rows
     // One muted, non-selectable header row naming the columns (R5). Built from
     // the row formatter's own widths so header and rows cannot drift apart; it
@@ -97,8 +115,9 @@ class UpdatesVM {
     runtime::EventBus& bus_;
     IUiDispatcher& dispatcher_;
     std::vector<std::string> rows_;
-    // Row → (provider idx, candidate idx) into snapshot_; nullopt == placeholder.
+    // Row → (provider idx, candidate idx) into snapshot_; nullopt == header/placeholder.
     std::vector<std::optional<std::pair<std::size_t, std::size_t>>> rowRefs_;
+    std::vector<UpdateRowData> rowData_;
     std::vector<core::UpdateProviderState> snapshot_;
     std::vector<core::PendingAction> pending_;
     // Owns the translated sentence, the raw diagnostic, and the role for every

@@ -53,13 +53,23 @@ TEST(ModuleListModelTest, RowsMirrorTheVm) {
     f.pal.seedLoadedModule(mod("dummy", 0));
     gui::ModuleListModel model(f.vm);  // ctor rebuild snapshots the seeded module
     ASSERT_EQ(model.rowCount(), 1);
-    EXPECT_TRUE(model.data(model.index(0, 0), Qt::DisplayRole)
-                    .toString()
-                    .contains(QStringLiteral("dummy")));
-    // Byte-frozen row fidelity (T10): the model delivers the VM string unmodified.
-    EXPECT_EQ(model.data(model.index(0, 0), Qt::DisplayRole).toString().toStdString(),
-              f.vm.rowsRef()[0]);
-    EXPECT_FALSE(model.data(model.index(0, 0), Qt::DecorationRole).isValid());  // only DisplayRole
+    ASSERT_EQ(model.columnCount(), 5);
+    EXPECT_EQ(model.headerData(0, Qt::Horizontal, Qt::DisplayRole).toString(),
+              QStringLiteral("Name"));
+    EXPECT_EQ(model.headerData(1, Qt::Horizontal, Qt::DisplayRole).toString(),
+              QStringLiteral("Signed"));
+    EXPECT_EQ(model.headerData(2, Qt::Horizontal, Qt::DisplayRole).toString(),
+              QStringLiteral("Ref"));
+    EXPECT_EQ(model.headerData(3, Qt::Horizontal, Qt::DisplayRole).toString(),
+              QStringLiteral("Size"));
+    EXPECT_EQ(model.headerData(4, Qt::Horizontal, Qt::DisplayRole).toString(),
+              QStringLiteral("Used by"));
+    EXPECT_EQ(model.data(model.index(0, 0), Qt::DisplayRole).toString(), QStringLiteral("dummy"));
+    EXPECT_EQ(model.data(model.index(0, 1), Qt::DisplayRole).toString(),
+              QStringLiteral("Checking..."));
+    EXPECT_EQ(model.data(model.index(0, 2), Qt::DisplayRole).toString(), QStringLiteral("0"));
+    EXPECT_EQ(model.data(model.index(0, 3), Qt::DisplayRole).toString(), QStringLiteral("4K"));
+    EXPECT_FALSE(model.data(model.index(0, 0), Qt::DecorationRole).isValid());
 }
 
 TEST(ModuleListModelTest, InvariantsHoldAcrossFilterAndSignatureFill) {
@@ -78,9 +88,8 @@ TEST(ModuleListModelTest, InvariantsHoldAcrossFilterAndSignatureFill) {
     f.vm.fillSignatures().wait();       // worker done; merge closure queued
     QCoreApplication::processEvents();  // deliver it → rebuild under reset brackets
     EXPECT_EQ(model.rowCount(), static_cast<int>(f.vm.rowsRef().size()));
-    // FakePal has no matching moduleInfo → the fill classifies the cell as "?".
-    EXPECT_TRUE(
-        model.data(model.index(0, 0), Qt::DisplayRole).toString().contains(QStringLiteral("?")));
+    // FakePal has no matching moduleInfo → the Signed column (col 1) classifies as "?".
+    EXPECT_EQ(model.data(model.index(0, 1), Qt::DisplayRole).toString(), QStringLiteral("?"));
 }
 
 TEST(ModuleListModelTest, ResetSignalsBracketQueuedSignatureMerge) {

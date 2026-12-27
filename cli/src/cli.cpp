@@ -404,6 +404,8 @@ bool hasOptionValue(const std::vector<std::string>& args, std::size_t index) {
 
 std::optional<core::DeviceView> parseDeviceViewValue(std::string_view value) {
     if (value == "bus") return core::DeviceView::Bus;
+    if (value == "type") return core::DeviceView::Type;
+    if (value == "connection") return core::DeviceView::Connection;
     if (value == "driver") return core::DeviceView::Driver;
     return std::nullopt;
 }
@@ -429,7 +431,7 @@ bool parseViewOption(const std::vector<std::string>& args, std::size_t& index,
     if (!consumeOptionValue(args, index, "--view", view.has_value(), value, err)) return false;
     view = parseDeviceViewValue(value);
     if (!view.has_value()) {
-        err << "devmgr: --view must be bus or driver\n";
+        err << "devmgr: --view must be bus, type, connection, or driver\n";
         return false;
     }
     return true;
@@ -479,8 +481,10 @@ int renderGroupedDevicesList(const std::vector<core::Device>& devices, core::Dev
     }
     for (const auto& group : groups) {
         out << core::groupHeadingRow(group.heading) << "\n";
-        for (const auto& row : group.rows)
+        for (const auto& row : group.rows) {
+            if (row.depth > 0) out << std::string(static_cast<std::size_t>(row.depth) * 2, ' ');
             out << groupedDeviceRow(row, devices[row.deviceIndex]) << "\n";
+        }
     }
     return kOk;
 }

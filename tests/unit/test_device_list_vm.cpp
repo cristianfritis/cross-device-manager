@@ -67,8 +67,8 @@ TEST(DeviceListVmTest, BusHeadersUseSharedDisplayCasing) {
     const auto& rows = vm.rowsRef();
     bool usbHeader = false, platformHeader = false;
     for (const auto& r : rows) {
-        if (r == "── USB ──") usbHeader = true;
-        if (r == "── Platform ──") platformHeader = true;
+        if (r == "── USB (1) ──") usbHeader = true;
+        if (r == "── Platform (1) ──") platformHeader = true;
         EXPECT_EQ(r.find("PLATFORM"), std::string::npos);  // never blanket upper-cased
     }
     EXPECT_TRUE(usbHeader);
@@ -377,7 +377,7 @@ TEST(DeviceListVmViews, DefaultBusRoundTripKeepsFilterAndCanonicalName) {
     EXPECT_EQ(vm.view(), core::DeviceView::Driver);
     EXPECT_EQ(vm.filter(), "usbhid");
     ASSERT_EQ(vm.rowsRef().size(), 2U);
-    EXPECT_EQ(vm.rowsRef()[0], "── usbhid ──");
+    EXPECT_EQ(vm.rowsRef()[0], "── usbhid (1) ──");
     EXPECT_TRUE(vm.isHeader(0));
     EXPECT_FALSE(vm.isMessage(0));
     EXPECT_EQ(vm.rowsRef()[1], "  HID Receiver — Logitech Unifying  (046d:c52b · 1-1:1.0)");
@@ -391,6 +391,46 @@ TEST(DeviceListVmViews, DefaultBusRoundTripKeepsFilterAndCanonicalName) {
     EXPECT_EQ(vm.filter(), "usbhid");
     vm.setFilter("");
     EXPECT_EQ(vm.rowsRef(), busRowsBefore);
+}
+
+TEST(DeviceListVmViews, ToggleCyclesAllFourViewsAndPreservesSelection) {
+    Fixture f;
+    auto gpu = dev("pci-gpu", core::BusType::Pci, "AMD Radeon Graphics");
+    gpu.boundDriver = "amdgpu";
+    auto hub = dev("usb-hub", core::BusType::Usb, "Root Hub");
+    hub.boundDriver = "hub";
+    auto mouse = dev("usb-mouse", core::BusType::Usb, "HID Mouse");
+    mouse.boundDriver = "usbhid";
+    mouse.parent = hub.id;
+    f.pal.seedDevice(gpu);
+    f.pal.seedDevice(hub);
+    f.pal.seedDevice(mouse);
+
+    app::DeviceListVM vm(f.facade, f.bus, f.dispatcher);
+    f.facade.refresh().wait();
+    ASSERT_TRUE(vm.selectDeviceById(mouse.id));
+    EXPECT_EQ(vm.view(), core::DeviceView::Bus);
+
+    vm.toggleView();
+    EXPECT_EQ(vm.view(), core::DeviceView::Type);
+    ASSERT_TRUE(vm.selectedDeviceId().has_value());
+    EXPECT_EQ(vm.selectedDeviceId()->value, "usb-mouse");
+
+    vm.toggleView();
+    EXPECT_EQ(vm.view(), core::DeviceView::Connection);
+    ASSERT_TRUE(vm.selectedDeviceId().has_value());
+    EXPECT_EQ(vm.selectedDeviceId()->value, "usb-mouse");
+    EXPECT_GT(vm.depthForRow(vm.selectedRef()), 0);
+
+    vm.toggleView();
+    EXPECT_EQ(vm.view(), core::DeviceView::Driver);
+    ASSERT_TRUE(vm.selectedDeviceId().has_value());
+    EXPECT_EQ(vm.selectedDeviceId()->value, "usb-mouse");
+
+    vm.toggleView();
+    EXPECT_EQ(vm.view(), core::DeviceView::Bus);
+    ASSERT_TRUE(vm.selectedDeviceId().has_value());
+    EXPECT_EQ(vm.selectedDeviceId()->value, "usb-mouse");
 }
 
 TEST(DeviceListVmViews, SelectionPreservesIdAcrossRegroupAndFallsBackWhenParentDisappears) {

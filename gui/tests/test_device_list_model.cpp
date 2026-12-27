@@ -55,15 +55,20 @@ TEST(DeviceListModelTest, InvariantsHoldAcrossRefreshFilterAndDelta) {
     QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::Fatal);
 
     f.refreshAndPump();
-    EXPECT_EQ(model.rowCount(), static_cast<int>(f.vm.rowsRef().size()));
+    // Top-level rows are the 2 bus group nodes (PCI, USB), each with 1 child device.
+    ASSERT_EQ(model.rowCount(), 2);
+    EXPECT_EQ(model.rowCount(model.index(0, 0)), 1);
+    EXPECT_EQ(model.rowCount(model.index(1, 0)), 1);
 
     f.vm.setFilter("mouse");  // direct rebuild on this thread, reset-bracketed
-    EXPECT_EQ(model.rowCount(), static_cast<int>(f.vm.rowsRef().size()));
+    ASSERT_EQ(model.rowCount(), 1);
+    EXPECT_EQ(model.rowCount(model.index(0, 0)), 1);
 
     f.svc.applyDelta(pal::HotplugEvent{.action = pal::HotplugEvent::Action::Added,
                                        .device = dev("u2", core::BusType::Usb, "Keyboard")});
-    f.vm.setFilter("");  // clear the filter so both devices are visible again
-    EXPECT_EQ(model.rowCount(), static_cast<int>(f.vm.rowsRef().size()));
+    f.vm.setFilter("");  // clear the filter so both USB devices are visible again
+    ASSERT_EQ(model.rowCount(), 2);
+    EXPECT_EQ(model.rowCount(model.index(1, 0)), 2);
 }
 
 TEST(DeviceListModelTest, ResetSignalsBracketEveryRebuild) {
@@ -88,11 +93,18 @@ TEST(DeviceListModelTest, HeaderRowsAreDisabledDeviceRowsSelectable) {
     gui::DeviceListModel model(f.vm);
     f.refreshAndPump();
 
-    ASSERT_EQ(model.rowCount(), 2);  // header + device
-    ASSERT_TRUE(f.vm.isHeader(0));
-    EXPECT_EQ(model.flags(model.index(0, 0)), Qt::NoItemFlags);
-    EXPECT_TRUE(model.flags(model.index(1, 0)).testFlag(Qt::ItemIsSelectable));
-    EXPECT_TRUE(model.flags(model.index(1, 0)).testFlag(Qt::ItemIsEnabled));
+    ASSERT_EQ(model.rowCount(), 1);  // 1 USB group node
+    const QModelIndex groupIdx = model.index(0, 0);
+    // Group headers are enabled (expandable/collapsible) but NOT selectable.
+    EXPECT_TRUE(model.flags(groupIdx).testFlag(Qt::ItemIsEnabled));
+    EXPECT_FALSE(model.flags(groupIdx).testFlag(Qt::ItemIsSelectable));
+    EXPECT_TRUE(f.vm.isHeader(model.flatVmRowForIndex(groupIdx)));
+
+    ASSERT_EQ(model.rowCount(groupIdx), 1);
+    const QModelIndex devIdx = model.index(0, 0, groupIdx);
+    EXPECT_TRUE(model.flags(devIdx).testFlag(Qt::ItemIsSelectable));
+    EXPECT_TRUE(model.flags(devIdx).testFlag(Qt::ItemIsEnabled));
+    EXPECT_FALSE(f.vm.isHeader(model.flatVmRowForIndex(devIdx)));
 }
 
 TEST(DeviceListModelTest, DataMirrorsVmRows) {
@@ -102,11 +114,19 @@ TEST(DeviceListModelTest, DataMirrorsVmRows) {
     gui::DeviceListModel model(f.vm);
     f.refreshAndPump();
 
-    for (int i = 0; i < model.rowCount(); ++i) {
-        EXPECT_EQ(model.data(model.index(i, 0), Qt::DisplayRole).toString().toStdString(),
-                  f.vm.rowsRef()[static_cast<std::size_t>(i)]);
-    }
-    EXPECT_FALSE(model.data(model.index(0, 0), Qt::DecorationRole).isValid());  // only DisplayRole
+    ASSERT_EQ(model.rowCount(), 2);
+    const QModelIndex pciGroup = model.index(0, 0);
+    const QModelIndex usbGroup = model.index(1, 0);
+    EXPECT_EQ(model.data(pciGroup, Qt::DisplayRole).toString(), QStringLiteral("PCI (1)"));
+    EXPECT_EQ(model.data(usbGroup, Qt::DisplayRole).toString(), QStringLiteral("USB (1)"));
+    EXPECT_TRUE(model.data(pciGroup, Qt::DecorationRole).isValid());
+
+    const QModelIndex gpuIdx = model.index(0, 0, pciGroup);
+    const QModelIndex mouseIdx = model.index(0, 0, usbGroup);
+    EXPECT_TRUE(model.data(gpuIdx, Qt::DisplayRole).toString().contains(QStringLiteral("GPU")));
+    EXPECT_TRUE(model.data(mouseIdx, Qt::DisplayRole).toString().contains(QStringLiteral("Mouse")));
+    EXPECT_EQ(model.indexForDeviceId(core::DeviceId{"p1"}), gpuIdx);
+    EXPECT_EQ(model.indexForDeviceId(core::DeviceId{"u1"}), mouseIdx);
 }
 
 TEST(DeviceListModelTest, NoMatchMessageExposesFullAccessibleTextAndIsNonSelectable) {

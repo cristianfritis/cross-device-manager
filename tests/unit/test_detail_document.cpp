@@ -135,13 +135,18 @@ TEST(DetailDocumentTest, DeviceDetailEmptyStateAndSparseOmission) {
     EXPECT_EQ(emptyDoc.emptyMessage, "(no device selected)");
     EXPECT_EQ(vm.lines(std::nullopt), std::vector<std::string>{"(no device selected)"});
 
-    // Sparse device omits Connection and properties and Driver sections entirely.
+    // Sparse device omits Connection and properties and Driver sections, and
+    // keeps Id in the collapsed-by-default Advanced & identifiers section.
     const auto doc = vm.detailDocument(sparse.id);
-    ASSERT_EQ(doc.sections.size(), 2U);
+    ASSERT_EQ(doc.sections.size(), 3U);
     EXPECT_EQ(doc.sections[0].title, "Identity");
     EXPECT_EQ(doc.sections[1].title, "Current state");
+    EXPECT_EQ(doc.sections[2].title, "Advanced & identifiers");
+    EXPECT_TRUE(doc.sections[2].collapsedByDefault);
     EXPECT_EQ(findRow(doc, "VID:PID"), nullptr);
     EXPECT_EQ(findRow(doc, "Serial"), nullptr);
+    ASSERT_NE(findRow(doc, "Id"), nullptr);
+    EXPECT_EQ(findRow(doc, "Id")->value, "s1");
 }
 
 TEST(DetailDocumentTest, ModulesUpdatesSnapshotsStructuredDetailsAndStableIds) {
@@ -212,17 +217,23 @@ TEST(DetailDocumentTest, ModulesUpdatesSnapshotsStructuredDetailsAndStableIds) {
     app::UpdatesVM updatesVm(facade, bus, dispatcher);
     updatesVm.rebuild();
     EXPECT_EQ(updatesVm.selectedCandidateId(), "fwupd:cand-42");
-    ASSERT_EQ(updatesVm.rowsRef().size(), 1U);
-    // "->" starts at column 6 + 1 + 30 + 1 + 12 + 1 = 51 even with CJK displayName.
-    const std::size_t arrowPos = updatesVm.rowsRef()[0].find("->");
+    // Row 0 is the "Available updates (1)" section header; row 1 is the item.
+    ASSERT_EQ(updatesVm.rowsRef().size(), 2U);
+    EXPECT_TRUE(updatesVm.isHeader(0));
+    EXPECT_EQ(updatesVm.rowsRef()[0], "── Available updates (1) ──");
+    // "->" starts at indent(2) + provider(6) + sp(1) + name(20) + sp(1) + "1.0 "(4) = 34
+    // even with CJK displayName.
+    const std::size_t arrowPos = updatesVm.rowsRef()[1].find("->");
     ASSERT_NE(arrowPos, std::string::npos);
-    EXPECT_EQ(core::displayWidth(std::string_view(updatesVm.rowsRef()[0]).substr(0, arrowPos)),
-              51U);
+    EXPECT_EQ(core::displayWidth(std::string_view(updatesVm.rowsRef()[1]).substr(0, arrowPos)),
+              34U);
     const auto updDoc = updatesVm.detailDocument();
+    EXPECT_EQ(updDoc.headerTitle, cand.displayName);
     ASSERT_NE(findRow(updDoc, "vendor"), nullptr);
     EXPECT_EQ(findRow(updDoc, "vendor")->value, "ACME:Corp");
     ASSERT_NE(findRow(updDoc, "Candidate"), nullptr);
     EXPECT_EQ(findRow(updDoc, "Candidate")->copyValue, "2.0");
+    ASSERT_NE(findRow(updDoc, "Verification"), nullptr);
 
     // SnapshotsVM
     app::SnapshotsVM snapshotsVm(facade, bus, dispatcher);

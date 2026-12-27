@@ -56,6 +56,8 @@ class SnapshotsVM {
     std::optional<std::string> unsupportedContent() const;
     DetailDocument detailDocument() const;
     std::vector<std::string> detailLines() const;  // full id, parent, payload counts
+    // Clear statement of what snapshots cover (configuration only, never firmware).
+    static std::string scopeNote();
 
     // Case-insensitive substring over id, trigger and reason (snapshot-ui
     // spec), same interaction contract as the Devices/Modules filters. A

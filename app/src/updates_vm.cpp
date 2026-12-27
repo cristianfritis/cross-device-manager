@@ -25,21 +25,49 @@ constexpr const char* kLoadingRow = "(checking for updates)";
 constexpr const char* kRemoteOnlyGuidance = "external download required — run `fwupdmgr update`";
 
 constexpr std::size_t kUpdateProviderCols = 6;
-constexpr std::size_t kUpdateNameCols = 30;
-constexpr std::size_t kUpdateVersionCols = 12;
-constexpr std::size_t kUpdateDetailLabelWidth = 11;
+constexpr std::size_t kUpdateNameCols = 20;
+constexpr std::size_t kUpdateVersionCols = 20;
+constexpr std::size_t kUpdateDetailLabelWidth = 14;
 
-// Fixed-column update row using terminal display-cell widths so multi-byte
-// UTF-8, CJK wide glyphs, and combining marks never slice mid-codepoint or
-// drift columns while keeping ASCII rows byte-identical.
+// Fixed-column update row using terminal display-cell widths so status text
+// (up to date / external / reboot / available / installed) never truncates
+// at 120 columns while keeping multi-byte UTF-8 aligned.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 std::string formatRow(const std::string& provider, const std::string& name,
-                      const std::string& current, const std::string& candidate,
-                      const std::string& marker) {
+                      const std::string& version, const std::string& status) {
     return core::padToWidth(provider, kUpdateProviderCols, "") + " " +
            core::padToWidth(name, kUpdateNameCols, "") + " " +
-           core::padToWidth(current, kUpdateVersionCols, "") + " -> " +
-           core::padToWidth(candidate, kUpdateVersionCols, "") + " " + marker;
+           core::padToWidth(version, kUpdateVersionCols, "") + " " + status;
+}
+
+bool hasLocalRelease(const core::UpdateCandidate& c) {
+    return std::ranges::any_of(c.releases, &core::ReleaseInfo::localCab);
+}
+
+bool remoteOnly(const core::UpdateCandidate& c) {
+    return !c.releases.empty() && !hasLocalRelease(c);
+}
+
+std::string versionCellFor(const core::UpdateCandidate& c) {
+    if (c.candidateVersion && !c.candidateVersion->empty()) {
+        return c.currentVersion + " -> " + *c.candidateVersion;
+    }
+    return c.currentVersion.empty() ? "-" : c.currentVersion;
+}
+
+std::string statusCellFor(const core::UpdateCandidate& c, const std::string& providerId,
+                          const std::vector<core::PendingAction>& pending) {
+    const bool rebootPending = std::ranges::any_of(pending, [&](const core::PendingAction& p) {
+        return p.providerId == providerId && p.deviceId == c.id &&
+               p.disposition == core::InstallDisposition::NeedsReboot;
+    });
+    if (rebootPending) return "reboot required";
+    if (c.candidateVersion && !c.candidateVersion->empty()) {
+        if (remoteOnly(c)) return "external download";
+        return "available";
+    }
+    if (providerId == "dkms") return "installed";
+    return "up to date";
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
@@ -50,14 +78,6 @@ DetailRow makeUpdateKvRow(std::string label, std::string value, bool monospace =
                      .kind = DetailRowKind::KeyValue,
                      .monospace = monospace,
                      .copyValue = std::move(copy)};
-}
-
-bool hasLocalRelease(const core::UpdateCandidate& c) {
-    return std::ranges::any_of(c.releases, &core::ReleaseInfo::localCab);
-}
-
-bool remoteOnly(const core::UpdateCandidate& c) {
-    return !c.releases.empty() && !hasLocalRelease(c);
 }
 
 // Marker precedence: "reboot required" (durable pending state for THIS device,
@@ -138,7 +158,8 @@ DetailSection buildReleaseSection(const core::UpdateCandidate& c) {
     return section;
 }
 
-// Restores the highlighted candidate by (providerId, id) after a rebuild, then clamps.
+// Restores the highlighted candidate by (providerId, id) after a rebuild, then
+// falls back to the first real candidate row rather than a section header.
 int restoreSelection(const std::vector<std::optional<std::pair<std::size_t, std::size_t>>>& refs,
                      const std::vector<core::UpdateProviderState>& snapshot,
                      const std::optional<std::pair<std::string, std::string>>& keep, int current,
@@ -150,12 +171,16 @@ int restoreSelection(const std::vector<std::optional<std::pair<std::size_t, std:
             const auto& state = snapshot[ref->first];
             if (state.providerId == keep->first &&
                 state.candidates[ref->second].id == keep->second) {
-                current = static_cast<int>(i);
-                break;
+                return static_cast<int>(i);
             }
         }
     }
-    return std::clamp(current, 0, rowCount - 1);
+    const int clamped = std::clamp(current, 0, rowCount - 1);
+    if (refs[static_cast<std::size_t>(clamped)].has_value()) return clamped;
+    for (std::size_t i = 0; i < refs.size(); ++i) {
+        if (refs[i].has_value()) return static_cast<int>(i);
+    }
+    return clamped;
 }
 
 }  // namespace
@@ -269,42 +294,95 @@ void UpdatesVM::rebuild() {
     pending_ = facade_.pendingUpdateActions();
     rows_.clear();
     rowRefs_.clear();
+    rowData_.clear();
+
+    struct RefPair {
+        std::size_t pi = 0;
+        std::size_t ci = 0;
+    };
+    std::vector<RefPair> available;
+    std::vector<RefPair> installedFirmware;
+    std::vector<RefPair> dkmsModules;
+
     for (std::size_t pi = 0; pi < snapshot_.size(); ++pi) {
         const auto& state = snapshot_[pi];
         for (std::size_t ci = 0; ci < state.candidates.size(); ++ci) {
             const auto& c = state.candidates[ci];
-            rows_.push_back(formatRow(state.providerId, c.displayName, c.currentVersion,
-                                      c.candidateVersion.value_or("-"),
-                                      markerFor(c, state.providerId, pending_)));
-            rowRefs_.emplace_back(std::pair{pi, ci});
+            if (c.candidateVersion && !c.candidateVersion->empty()) {
+                available.push_back({pi, ci});
+            } else if (state.providerId == "dkms") {
+                dkmsModules.push_back({pi, ci});
+            } else {
+                installedFirmware.push_back({pi, ci});
+            }
         }
     }
+
+    auto emitGroup = [&](const std::string& heading, const std::vector<RefPair>& refs) {
+        if (refs.empty()) return;
+        const std::string headerText =
+            "── " + heading + " (" + std::to_string(refs.size()) + ") ──";
+        rows_.push_back(headerText);
+        rowRefs_.emplace_back(std::nullopt);
+        rowData_.push_back(UpdateRowData{
+            .isGroupHeader = true,
+            .groupHeading = heading,
+            .groupCount = refs.size(),
+        });
+        for (const auto& [pi, ci] : refs) {
+            const auto& state = snapshot_[pi];
+            const auto& c = state.candidates[ci];
+            const std::string ver = versionCellFor(c);
+            const std::string st = statusCellFor(c, state.providerId, pending_);
+            const UpdateRowState rowState =
+                (state.refreshError || state.availability.error)
+                    ? UpdateRowState::Error
+                    : (c.candidateVersion ? UpdateRowState::Available : UpdateRowState::UpToDate);
+            rows_.push_back("  " + formatRow(state.providerId, c.displayName, ver, st));
+            rowRefs_.emplace_back(std::pair{pi, ci});
+            rowData_.push_back(UpdateRowData{
+                .isGroupHeader = false,
+                .component = c.displayName,
+                .provider = state.providerId,
+                .versionText = ver,
+                .statusText = st,
+                .state = rowState,
+                .ref = std::pair{pi, ci},
+            });
+        }
+    };
+
+    emitGroup("Available updates", available);
+    emitGroup("Installed firmware", installedFirmware);
+    emitGroup("DKMS modules", dkmsModules);
+
     observeAvailability(snapshot_);
     if (rows_.empty()) {
-        // Four distinct truths, never conflated (design D5): the platform has no
-        // providers at all, nothing reported yet, everything reported and empty,
-        // or something could not be checked — the last is explained by the
-        // availability note, so no row claims a completed query on its behalf.
-        //
-        // The unsupported case comes first and excludes the other three: with no
-        // provider implemented there is nothing to check, so "(checking for
-        // updates)" would be a promise that never resolves and
-        // "(no updates available)" would assert a query that never ran.
+        auto pushMessage = [&](std::string msg) {
+            rows_.push_back(msg);
+            rowRefs_.emplace_back(std::nullopt);
+            rowData_.push_back(UpdateRowData{
+                .isMessage = true,
+                .component = std::move(msg),
+            });
+        };
         if (const auto unsupported = unsupportedContent()) {
-            rows_.push_back(*unsupported);
-            rowRefs_.emplace_back(std::nullopt);
+            pushMessage(*unsupported);
         } else if (snapshot_.empty()) {
-            rows_.emplace_back(kLoadingRow);
-            rowRefs_.emplace_back(std::nullopt);
+            pushMessage(kLoadingRow);
         } else if (allProvidersAvailable(snapshot_)) {
-            rows_.emplace_back(kPlaceholderRow);
-            rowRefs_.emplace_back(std::nullopt);
+            pushMessage(kPlaceholderRow);
         }
     }
     selected_ = rows_.empty() ? 0
                               : restoreSelection(rowRefs_, snapshot_, keep, selected_,
                                                  static_cast<int>(rows_.size()));
     if (afterRebuild_) afterRebuild_();
+}
+
+bool UpdatesVM::isHeader(int row) const {
+    if (row < 0 || std::cmp_greater_equal(row, rowRefs_.size())) return false;
+    return !rowRefs_[static_cast<std::size_t>(row)].has_value();
 }
 
 const core::UpdateCandidate* UpdatesVM::selectedCandidate() const {
@@ -333,16 +411,9 @@ std::optional<std::pair<std::string, std::string>> UpdatesVM::selectedKey() cons
 }
 
 std::string UpdatesVM::columnHeader() const {
-    // Same widths as formatRow(), including the literal "->" separator column,
-    // so the header stays aligned with the rows beneath it (R5).
-    static constexpr std::size_t kRowBufferSize = 128;
-    std::array<char, kRowBufferSize> row{};
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-    std::snprintf(row.data(), row.size(), "%-6s %-30.30s %-12.12s -> %-12.12s %s", "Src", "Device",
-                  "Version", "New", "");
-    std::string out{row.data()};
-    while (!out.empty() && out.back() == ' ') out.pop_back();
-    return out;
+    return "  " + core::padToWidth("Src", kUpdateProviderCols, "") + " " +
+           core::padToWidth("Component", kUpdateNameCols, "") + " " +
+           core::padToWidth("Version", kUpdateVersionCols, "") + " Status";
 }
 
 void UpdatesVM::observeAvailability(const std::vector<core::UpdateProviderState>& snapshot) const {
@@ -427,7 +498,15 @@ std::optional<std::string> UpdatesVM::selectedCandidateId() const {
 DetailDocument UpdatesVM::detailDocument() const {
     const auto* c = selectedCandidate();
     if (c == nullptr) return DetailDocument{.emptyMessage = "(no update selected)", .sections = {}};
+    const auto& ref = rowRefs_[static_cast<std::size_t>(selected_)];
+    const auto& providerState = snapshot_[ref->first];
+
     DetailDocument doc;
+    doc.headerTitle = c->displayName;
+    doc.headerBadges.emplace_back(c->providerId);
+    doc.headerBadges.emplace_back(statusCellFor(*c, providerState.providerId, pending_));
+    if (c->facts.needsRebootAfterUpdate) doc.headerBadges.emplace_back("Reboot required");
+
     DetailSection mainSec{.title = "Update", .rows = {}};
     mainSec.rows.push_back(makeUpdateKvRow("Device", c->displayName));
     mainSec.rows.push_back(makeUpdateKvRow("Provider", c->providerId, /*monospace=*/true));
@@ -436,9 +515,11 @@ DetailDocument UpdatesVM::detailDocument() const {
         mainSec.rows.push_back(
             makeUpdateKvRow("Candidate", *c->candidateVersion, /*monospace=*/true));
     }
+    mainSec.rows.push_back(
+        makeUpdateKvRow("Status", statusCellFor(*c, providerState.providerId, pending_)));
     mainSec.rows.push_back(makeUpdateKvRow("Updatable", c->facts.updatable ? "yes" : "no"));
     if (c->facts.needsRebootAfterUpdate) {
-        mainSec.rows.push_back(DetailRow{.label = "",
+        mainSec.rows.push_back(DetailRow{.label = "Risk",
                                          .value = "Reboot required after update",
                                          .kind = DetailRowKind::Warning,
                                          .monospace = false,
@@ -446,8 +527,37 @@ DetailDocument UpdatesVM::detailDocument() const {
     }
     doc.sections.push_back(std::move(mainSec));
 
+    DetailSection metaSec{.title = "Metadata & verification", .rows = {}};
+    if (!providerState.availability.notices.empty()) {
+        for (const auto& notice : providerState.availability.notices) {
+            metaSec.rows.push_back(DetailRow{.label = "Metadata",
+                                             .value = notice,
+                                             .kind = DetailRowKind::Warning,
+                                             .monospace = false,
+                                             .copyValue = notice});
+        }
+    } else {
+        metaSec.rows.push_back(makeUpdateKvRow(
+            "Metadata", providerState.availability.available ? "current" : "unavailable"));
+    }
+    if (c->releases.empty()) {
+        metaSec.rows.push_back(makeUpdateKvRow(
+            "Verification",
+            c->providerId == "dkms" ? "Local DKMS tree" : "No pending release to verify"));
+    } else {
+        const bool local = hasLocalRelease(*c);
+        metaSec.rows.push_back(makeUpdateKvRow(
+            "Verification", local ? "Local cabinet available for verified install"
+                                  : "Remote release (download and verify via fwupdmgr)"));
+        if (!c->releases.front().checksum.empty()) {
+            metaSec.rows.push_back(
+                makeUpdateKvRow("Checksum", c->releases.front().checksum, /*monospace=*/true));
+        }
+    }
+    doc.sections.push_back(std::move(metaSec));
+
     if (!c->details.empty()) {
-        DetailSection propsSec{.title = "Properties", .rows = {}};
+        DetailSection propsSec{.title = "Properties", .rows = {}, .collapsedByDefault = false};
         for (const auto& [key, value] : c->details) {
             propsSec.rows.push_back(makeUpdateKvRow(key, value, /*monospace=*/true));
         }

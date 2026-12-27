@@ -13,10 +13,26 @@ namespace devmgr::core {
 
 // Supported Devices collection views (device-views spec).
 // Bus is always the non-persistent session default.
-enum class DeviceView : std::uint8_t { Bus, Driver };
+enum class DeviceView : std::uint8_t { Bus, Type, Connection, Driver };
 
-// Human-readable view title ("Bus" / "Driver") and shared no-match feedback.
+// Cross-platform functional device categories for the Type view and native
+// category icons.
+enum class DeviceCategory : std::uint8_t {
+    Display,
+    Storage,
+    Network,
+    Audio,
+    Usb,
+    Input,
+    System,
+    Other,
+};
+
+// Human-readable view title ("Bus" / "Type" / "Connection" / "Driver"),
+// functional category title, and shared no-match feedback.
 std::string_view displayDeviceView(DeviceView view);
+DeviceCategory classifyDeviceCategory(const Device& device);
+std::string_view displayDeviceCategory(DeviceCategory category);
 std::string groupHeadingRow(std::string_view heading);
 std::string noDevicesMatchText(std::string_view filter);
 
@@ -26,19 +42,25 @@ std::string noDevicesMatchText(std::string_view filter);
 // `rowLabel` is the shared list label: canonicalName, optionally plus
 // " — <parent canonical name>" in Driver for qualifying USB children, followed
 // by "  (<identity>)" when displayDeviceIdentity(device) is nonempty.
+// In Connection view, `depth` (0 = root under bus, 1+ = nested child) and
+// `parentDeviceIndex` encode the physical parent-child hierarchy.
 struct GroupedDeviceRow {
     std::size_t deviceIndex = 0;
     std::string canonicalName;
     std::string rowLabel;
+    int depth = 0;
+    std::optional<std::size_t> parentDeviceIndex;
 };
 
-// One non-empty group in Bus or Driver order.
+// One non-empty group in Bus, Type, Connection, or Driver order.
 // In Driver view, a real driver literally named "No driver" has
 // isUnboundDriver == false, distinct from the final unbound group
 // (isUnboundDriver == true, heading == "No driver").
 struct DeviceGroup {
     std::string heading;
     bool isUnboundDriver = false;
+    DeviceCategory category = DeviceCategory::Other;
+    std::optional<BusType> busHint;
     std::vector<GroupedDeviceRow> rows;
 };
 

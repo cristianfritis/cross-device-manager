@@ -146,14 +146,18 @@ TEST(DeviceDetailVmTest, LeadsWithCanonicalNameThenAddressVidPidAndId) {
     app::DeviceDetailVM vm(facade);
 
     const auto lines = vm.lines(d.id);
-    ASSERT_GE(lines.size(), 4U);
+    ASSERT_GE(lines.size(), 5U);
     EXPECT_TRUE(lines[0].starts_with("Name:")) << lines[0];
     EXPECT_NE(lines[0].find("AMD USB controller"), std::string::npos) << lines[0];
-    EXPECT_TRUE(lines[1].starts_with("Address:")) << lines[1];
-    EXPECT_NE(lines[1].find("0000:c5:00.4"), std::string::npos) << lines[1];
-    EXPECT_TRUE(lines[2].starts_with("VID:PID:")) << lines[2];
-    EXPECT_NE(lines[2].find("1022:15b8"), std::string::npos) << lines[2];
-    EXPECT_TRUE(lines[3].starts_with("Id:")) << lines[3];
+    EXPECT_TRUE(lines[1].starts_with("Category:")) << lines[1];
+    EXPECT_TRUE(lines[2].starts_with("Address:")) << lines[2];
+    EXPECT_NE(lines[2].find("0000:c5:00.4"), std::string::npos) << lines[2];
+    EXPECT_TRUE(lines[3].starts_with("VID:PID:")) << lines[3];
+    EXPECT_NE(lines[3].find("1022:15b8"), std::string::npos) << lines[3];
+    // Id now lives in the Advanced & identifiers section rather than Identity.
+    EXPECT_TRUE(std::ranges::any_of(lines, [](const std::string& l) {
+        return l.starts_with("Id:") && l.find("pci-0000:c5:00.4") != std::string::npos;
+    }));
 }
 
 // ui-accessibility: "A property the backend did not supply SHALL be omitted

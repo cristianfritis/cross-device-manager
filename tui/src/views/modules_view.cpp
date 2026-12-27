@@ -63,6 +63,8 @@ ftxui::Element renderModulesView(ModulesView v, const Theme& theme) {
                                 theme),
             render::regionFrame(std::move(v.detail), theme) | flex,
         }) | flex,
+        render::elidedText(" Markers: # essential  ~ in-use / security-enforcing", theme) |
+            theme.decorate(Role::Muted),
     };
     if (diagnosable && v.showDiagnostics) {
         top.push_back(render::hsep(theme));

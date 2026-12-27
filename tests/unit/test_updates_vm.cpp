@@ -120,12 +120,14 @@ TEST_F(UpdatesVmTest, RowsAreByteFrozenFormat) {
     refresh();
     app::UpdatesVM vm(facade_, bus_, dispatcher_);
     vm.rebuild();
-    ASSERT_EQ(vm.rowsRef().size(), 2U);
-    // These literals ARE the parity contract both UIs render (V3) — byte-frozen.
-    EXPECT_EQ(vm.rowsRef()[0],
-              "fwupd  Webcam                         1.2.2        -> 1.2.4        ");
-    EXPECT_EQ(vm.rowsRef()[1],
-              "dkms   nvidia                         550.120      -> -            ");
+    ASSERT_EQ(vm.rowsRef().size(), 4U);
+    EXPECT_TRUE(vm.isHeader(0));
+    EXPECT_EQ(vm.rowsRef()[0], "── Available updates (1) ──");
+    EXPECT_EQ(vm.rowsRef()[1], "  fwupd  Webcam               1.2.2 -> 1.2.4       available");
+    EXPECT_TRUE(vm.isHeader(2));
+    EXPECT_EQ(vm.rowsRef()[2], "── DKMS modules (1) ──");
+    EXPECT_EQ(vm.rowsRef()[3], "  dkms   nvidia               550.120              installed");
+    EXPECT_EQ(vm.rowsRef()[3].find("-> -"), std::string::npos);
 }
 
 TEST_F(UpdatesVmTest, PlaceholderRowWhenEmptyNeverActionable) {  // V1 + Phase 5 rule
@@ -253,8 +255,9 @@ TEST_F(UpdatesVmTest, RemoteOnlyReleaseNotInstallableWithGuidance) {  // review 
     refresh();
     app::UpdatesVM vm(facade_, bus_, dispatcher_);
     vm.rebuild();
+    ASSERT_EQ(vm.rowsRef().size(), 2U);
     EXPECT_FALSE(vm.selectedInstall().has_value());
-    EXPECT_NE(vm.rowsRef()[0].find("external download"), std::string::npos);
+    EXPECT_NE(vm.rowsRef()[1].find("external download"), std::string::npos);
     const auto detail = joined(vm.detailLines());
     EXPECT_NE(detail.find("external download required — run `fwupdmgr update`"), std::string::npos);
 }
@@ -414,9 +417,11 @@ TEST_F(UpdatesVmTest, StateForRowAvailableUpToDateAndOutOfRange) {
     refresh();
     app::UpdatesVM vm(facade_, bus_, dispatcher_);
     vm.rebuild();
-    ASSERT_EQ(vm.rowsRef().size(), 2U);  // row 0 = fwupd Webcam, row 1 = dkms nvidia
-    EXPECT_EQ(vm.stateForRow(0), app::UpdateRowState::Available);
-    EXPECT_EQ(vm.stateForRow(1), app::UpdateRowState::UpToDate);
+    ASSERT_EQ(vm.rowsRef().size(), 4U);  // 2 section headers + 2 candidate rows
+    EXPECT_FALSE(vm.stateForRow(0).has_value());
+    EXPECT_EQ(vm.stateForRow(1), app::UpdateRowState::Available);
+    EXPECT_FALSE(vm.stateForRow(2).has_value());
+    EXPECT_EQ(vm.stateForRow(3), app::UpdateRowState::UpToDate);
     EXPECT_FALSE(vm.stateForRow(-1).has_value());
     EXPECT_FALSE(vm.stateForRow(99).has_value());
 }
@@ -443,9 +448,10 @@ TEST_F(UpdatesVmTest, StateForRowErrorWhenProviderUnavailableWithRetainedRows) {
     refresh();
     app::UpdatesVM vm(facade_, bus_, dispatcher_);
     vm.rebuild();
-    ASSERT_GE(vm.rowsRef().size(), 1U);
-    EXPECT_NE(vm.rowsRef()[0].find("Webcam"), std::string::npos);  // retained row
-    EXPECT_EQ(vm.stateForRow(0), app::UpdateRowState::Error);
+    ASSERT_GE(vm.rowsRef().size(), 2U);
+    EXPECT_TRUE(vm.isHeader(0));
+    EXPECT_NE(vm.rowsRef()[1].find("Webcam"), std::string::npos);  // retained row
+    EXPECT_EQ(vm.stateForRow(1), app::UpdateRowState::Error);
 }
 
 TEST_F(UpdatesVmTest, TeardownStormNoPostAfterDrain) {  // review test 14 (VM level)
@@ -478,12 +484,13 @@ TEST_F(UpdatesVmTest, ColumnHeaderNamesTheColumnsAndAlignsWithTheRows) {
     vm.rebuild();
     const std::string header = vm.columnHeader();
     EXPECT_NE(header.find("Src"), std::string::npos) << header;
-    EXPECT_NE(header.find("Device"), std::string::npos) << header;
+    EXPECT_NE(header.find("Component"), std::string::npos) << header;
     EXPECT_NE(header.find("Version"), std::string::npos) << header;
-    EXPECT_NE(header.find("-> New"), std::string::npos) << header;
-    // The header's columns line up with the rows byte-for-byte: "Device" begins
-    // where the device name begins, "-> " where the row's arrow is.
-    ASSERT_FALSE(vm.rowsRef().empty());
-    EXPECT_EQ(header.find("Device"), vm.rowsRef()[0].find("Webcam")) << header;
-    EXPECT_EQ(header.find("->"), vm.rowsRef()[0].find("->")) << header;
+    EXPECT_NE(header.find("Status"), std::string::npos) << header;
+    // The header's columns line up with the candidate rows byte-for-byte.
+    ASSERT_GE(vm.rowsRef().size(), 2U);
+    EXPECT_EQ(header.find("Src"), vm.rowsRef()[1].find("fwupd")) << header;
+    EXPECT_EQ(header.find("Component"), vm.rowsRef()[1].find("Webcam")) << header;
+    EXPECT_EQ(header.find("Version"), vm.rowsRef()[1].find("1.2.2")) << header;
+    EXPECT_EQ(header.find("Status"), vm.rowsRef()[1].find("available")) << header;
 }

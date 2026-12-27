@@ -1,8 +1,8 @@
 #include "gui/src/prose_row_delegate.hpp"
 
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QFontMetrics>
-#include <QListView>
 #include <QPainter>
 #include <QScrollBar>
 #include <QStyle>
@@ -22,7 +22,8 @@ constexpr int kWrapFlags = Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop;
 
 }  // namespace
 
-ProseRowDelegate::ProseRowDelegate(QListView* view) : QStyledItemDelegate(view), view_(view) {}
+ProseRowDelegate::ProseRowDelegate(QAbstractItemView* view)
+    : QStyledItemDelegate(view), view_(view) {}
 
 int ProseRowDelegate::textWidth(const QStyleOptionViewItem& option) const {
     // The viewport, never the option rect: sizeHint() is asked before a row has

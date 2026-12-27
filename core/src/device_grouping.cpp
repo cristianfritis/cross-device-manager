@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <unordered_map>
 #include <utility>
 
+#include "devmgr/core/device_detail_fields.hpp"
 #include "devmgr/core/device_presentation.hpp"
 
 namespace devmgr::core {
@@ -117,6 +119,175 @@ std::vector<DeviceGroup> groupByBus(std::span<const Device> devices,
         out.push_back(DeviceGroup{
             .heading = std::string(displayBus(kBusOrder.at(slot))),
             .isUnboundDriver = false,
+            .category = DeviceCategory::Other,
+            .busHint = kBusOrder.at(slot),
+            .rows = std::move(rows),
+        });
+    }
+    return out;
+}
+
+bool containsAny(std::string_view haystack, std::initializer_list<std::string_view> needles) {
+    return std::ranges::any_of(
+        needles, [&](std::string_view n) { return haystack.find(n) != std::string_view::npos; });
+}
+
+bool startsWithAny(std::string_view text, std::initializer_list<std::string_view> prefixes) {
+    return std::ranges::any_of(prefixes, [&](std::string_view p) { return text.starts_with(p); });
+}
+
+std::optional<DeviceCategory> categoryFromDriver(std::string_view driver) {
+    if (driver.empty()) return std::nullopt;
+    if (startsWithAny(driver,
+                      {"amdgpu", "i915", "nouveau", "nvidia", "radeon", "virtio-gpu", "virtio_gpu",
+                       "bochs", "qxl", "simple-framebuffer", "efi-framebuffer", "dxgkrnl"}) ||
+        driver == "xe")
+        return DeviceCategory::Display;
+    if (startsWithAny(
+            driver, {"nvme", "ahci", "ata_", "usb-storage", "uas", "virtio-blk", "virtio_blk",
+                     "virtio-scsi", "virtio_scsi", "mmc_block", "sdhci", "stornvme", "storahci"}) ||
+        driver == "sd")
+        return DeviceCategory::Storage;
+    if (startsWithAny(driver, {"iwl", "mt79", "ath1", "rtw", "r816", "r815", "e1000", "igc", "igb",
+                               "ixgbe", "virtio-net", "virtio_net", "cdc_ether", "cdc_ncm", "btusb",
+                               "bluetooth", "rtl8"}))
+        return DeviceCategory::Network;
+    if (startsWithAny(driver, {"snd_", "snd-", "acp_", "hdaudio"})) return DeviceCategory::Audio;
+    if (startsWithAny(driver, {"usbhid", "hid-", "hid_", "i2c_hid", "i8042", "atkbd", "psmouse",
+                               "synaptics", "uvcvideo"}))
+        return DeviceCategory::Input;
+    if (startsWithAny(driver, {"xhci", "ehci", "ohci", "uhci", "thunderbolt", "ucsi_"}) ||
+        driver == "hub" || driver == "usb" || driver == "usbccgp")
+        return DeviceCategory::Usb;
+    if (startsWithAny(driver,
+                      {"pcieport", "acpi", "battery", "button", "thermal", "fan", "ccp", "amd_sfh",
+                       "k10temp", "piix4", "i2c_", "lpc_", "sp5100", "pinctrl", "processor"}) ||
+        driver == "ac")
+        return DeviceCategory::System;
+    return std::nullopt;
+}
+
+std::optional<DeviceCategory> categoryFromClass(std::string_view cls) {
+    if (cls.empty()) return std::nullopt;
+    if (containsAny(cls, {"display", "gpu"})) return DeviceCategory::Display;
+    if (containsAny(cls, {"disk", "scsi", "hdc", "storage", "nvme"}))
+        return DeviceCategory::Storage;
+    if (containsAny(cls, {"net", "bluetooth", "wlan", "wireless"})) return DeviceCategory::Network;
+    if (containsAny(cls, {"media", "audio", "sound"})) return DeviceCategory::Audio;
+    if (containsAny(cls, {"keyboard", "mouse", "hid", "camera", "image"}))
+        return DeviceCategory::Input;
+    if (containsAny(cls, {"usb"})) return DeviceCategory::Usb;
+    if (containsAny(cls, {"system", "battery", "acpi", "firmware"})) return DeviceCategory::System;
+    return std::nullopt;
+}
+
+std::vector<DeviceGroup> groupByType(std::span<const Device> devices,
+                                     const DeviceSnapshotIndex& index, std::string_view needle) {
+    static constexpr std::array<DeviceCategory, 8> kCategoryOrder = {
+        DeviceCategory::Display, DeviceCategory::Storage, DeviceCategory::Network,
+        DeviceCategory::Audio,   DeviceCategory::Usb,     DeviceCategory::Input,
+        DeviceCategory::System,  DeviceCategory::Other};
+    std::array<std::vector<GroupedDeviceRow>, kCategoryOrder.size()> buckets;
+
+    for (std::size_t i = 0; i < devices.size(); ++i) {
+        if (!needle.empty() && index.fullHaystacks[i].find(needle) == std::string::npos) continue;
+        const DeviceCategory cat = classifyDeviceCategory(devices[i]);
+        const auto it = std::ranges::find(kCategoryOrder, cat);
+        const auto slot = static_cast<std::size_t>(std::distance(kCategoryOrder.begin(), it));
+        buckets.at(slot).push_back(GroupedDeviceRow{
+            .deviceIndex = i,
+            .canonicalName = index.canonicalNames[i],
+            .rowLabel = formatRowLabel(index.canonicalNames[i], index.displayIdentities[i]),
+        });
+    }
+
+    std::vector<DeviceGroup> out;
+    for (std::size_t slot = 0; slot < kCategoryOrder.size(); ++slot) {
+        auto& rows = buckets.at(slot);
+        if (rows.empty()) continue;
+        std::ranges::stable_sort(rows, [](const GroupedDeviceRow& a, const GroupedDeviceRow& b) {
+            return a.canonicalName < b.canonicalName;
+        });
+        const DeviceCategory cat = kCategoryOrder.at(slot);
+        out.push_back(DeviceGroup{
+            .heading = std::string(displayDeviceCategory(cat)),
+            .isUnboundDriver = false,
+            .category = cat,
+            .busHint = std::nullopt,
+            .rows = std::move(rows),
+        });
+    }
+    return out;
+}
+
+std::vector<DeviceGroup> groupByConnection(std::span<const Device> devices,
+                                           const DeviceSnapshotIndex& index,
+                                           std::string_view needle) {
+    const std::size_t n = devices.size();
+    std::vector<bool> visible(n, false);
+    if (needle.empty()) {
+        visible.assign(n, true);
+    } else {
+        for (std::size_t i = 0; i < n; ++i) {
+            if (index.fullHaystacks[i].find(needle) == std::string::npos) continue;
+            // Mark matching device and all of its physical ancestors so the
+            // connection path stays intact while filtering.
+            std::optional<std::size_t> cur = i;
+            while (cur.has_value() && !visible[*cur]) {
+                visible[*cur] = true;
+                cur = index.parentIndices[*cur];
+            }
+        }
+    }
+
+    static constexpr std::array<BusType, 5> kBusOrder = {
+        BusType::Pci, BusType::Usb, BusType::Platform, BusType::Virtio, BusType::Other};
+    std::array<std::vector<std::size_t>, kBusOrder.size()> rootBuckets;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!visible[i]) continue;
+        const auto parentOpt = index.parentIndices[i];
+        if (parentOpt.has_value() && visible[*parentOpt]) continue;  // appears under parent
+        const auto it = std::ranges::find(kBusOrder, devices[i].bus);
+        if (it == kBusOrder.end()) continue;
+        const auto slot = static_cast<std::size_t>(std::distance(kBusOrder.begin(), it));
+        rootBuckets.at(slot).push_back(i);
+    }
+
+    std::vector<DeviceGroup> out;
+    for (std::size_t slot = 0; slot < kBusOrder.size(); ++slot) {
+        auto& roots = rootBuckets.at(slot);
+        if (roots.empty()) continue;
+        std::ranges::stable_sort(roots, [&](std::size_t a, std::size_t b) {
+            return index.canonicalNames[a] < index.canonicalNames[b];
+        });
+
+        std::vector<GroupedDeviceRow> rows;
+        std::function<void(std::size_t, int, std::optional<std::size_t>)> emitSubtree =
+            [&](std::size_t idx, int depth, std::optional<std::size_t> parentIdx) {
+                rows.push_back(GroupedDeviceRow{
+                    .deviceIndex = idx,
+                    .canonicalName = index.canonicalNames[idx],
+                    .rowLabel =
+                        formatRowLabel(index.canonicalNames[idx], index.displayIdentities[idx]),
+                    .depth = depth,
+                    .parentDeviceIndex = parentIdx,
+                });
+                std::vector<std::size_t> children;
+                for (const std::size_t child : index.childIndices[idx]) {
+                    if (visible[child]) children.push_back(child);
+                }
+                std::ranges::stable_sort(children, [&](std::size_t a, std::size_t b) {
+                    return index.canonicalNames[a] < index.canonicalNames[b];
+                });
+                for (const std::size_t child : children) emitSubtree(child, depth + 1, idx);
+            };
+
+        for (const std::size_t root : roots) emitSubtree(root, 0, std::nullopt);
+        out.push_back(DeviceGroup{
+            .heading = std::string(displayBus(kBusOrder.at(slot))),
+            .isUnboundDriver = false,
+            .category = DeviceCategory::Other,
+            .busHint = kBusOrder.at(slot),
             .rows = std::move(rows),
         });
     }
@@ -257,10 +428,72 @@ std::string_view displayDeviceView(DeviceView view) {
     switch (view) {
         case DeviceView::Bus:
             return "Bus";
+        case DeviceView::Type:
+            return "Type";
+        case DeviceView::Connection:
+            return "Connection";
         case DeviceView::Driver:
             return "Driver";
     }
     return "Bus";
+}
+
+DeviceCategory classifyDeviceCategory(const Device& device) {
+    if (device.boundDriver && !device.boundDriver->empty()) {
+        if (const auto byDriver = categoryFromDriver(asciiLower(*device.boundDriver)))
+            return *byDriver;
+    }
+    const std::string classKey(detailFieldKey(DetailField::Class));
+    if (const auto it = device.properties.find(classKey); it != device.properties.end()) {
+        if (const auto byClass = categoryFromClass(asciiLower(it->second))) return *byClass;
+    }
+    const std::string nameFolded = asciiLower(displayDeviceName(device) + " " + device.name);
+    if (containsAny(nameFolded, {"radeon", "geforce", "graphics", "display", "vga", "gpu"}))
+        return DeviceCategory::Display;
+    if (containsAny(nameFolded,
+                    {"nvme", "ssd", "sata", "ahci", "storage", "scsi", "mass storage", "mmc"}))
+        return DeviceCategory::Storage;
+    if (containsAny(nameFolded, {"wireless", "wi-fi", "wifi", "ethernet", "network", "bluetooth",
+                                 "wlan", "802.11", "gigabit", "lan"}))
+        return DeviceCategory::Network;
+    if (containsAny(nameFolded,
+                    {"audio", "sound", "microphone", "speaker", "headset", "hda", "coprocessor"}))
+        return DeviceCategory::Audio;
+    if (containsAny(nameFolded,
+                    {"keyboard", "mouse", "touchpad", "trackpad", "hid", "camera", "webcam"}))
+        return DeviceCategory::Input;
+    if (containsAny(nameFolded, {"usb", "xhci", "ehci", "thunderbolt", "hub"}))
+        return DeviceCategory::Usb;
+    if (containsAny(nameFolded,
+                    {"bridge", "fabric", "smbus", "lpc", "acpi", "platform", "root complex",
+                     "iommu", "sensor", "crypto", "psp", "smu", "thermal", "battery", "fan",
+                     "button", "rtc", "timer", "pci host"}))
+        return DeviceCategory::System;
+    if (device.bus == BusType::Usb) return DeviceCategory::Usb;
+    if (device.bus == BusType::Platform) return DeviceCategory::System;
+    return DeviceCategory::Other;
+}
+
+std::string_view displayDeviceCategory(DeviceCategory category) {
+    switch (category) {
+        case DeviceCategory::Display:
+            return "Display & Graphics";
+        case DeviceCategory::Storage:
+            return "Storage";
+        case DeviceCategory::Network:
+            return "Network & Wireless";
+        case DeviceCategory::Audio:
+            return "Audio";
+        case DeviceCategory::Usb:
+            return "USB & Thunderbolt";
+        case DeviceCategory::Input:
+            return "Input & Camera";
+        case DeviceCategory::System:
+            return "System & Bridges";
+        case DeviceCategory::Other:
+            return "Other";
+    }
+    return "Other";
 }
 
 std::string groupHeadingRow(std::string_view heading) {
@@ -319,7 +552,16 @@ std::vector<DeviceGroup> groupDevices(std::span<const Device> devices,
                                       std::string_view filter) {
     if (devices.size() != index.canonicalNames.size()) return {};
     const std::string needle = asciiLower(filter);
-    if (view == DeviceView::Driver) return groupByDriver(devices, index, needle);
+    switch (view) {
+        case DeviceView::Bus:
+            return groupByBus(devices, index, needle);
+        case DeviceView::Type:
+            return groupByType(devices, index, needle);
+        case DeviceView::Connection:
+            return groupByConnection(devices, index, needle);
+        case DeviceView::Driver:
+            return groupByDriver(devices, index, needle);
+    }
     return groupByBus(devices, index, needle);
 }
 

@@ -1,24 +1,31 @@
 #pragma once
-#include <QAbstractListModel>
+#include <QAbstractTableModel>
 
 #include "devmgr/app/modules_vm.hpp"
 
 namespace devmgr::gui {
 
-// Qt mirror of ModulesVM's row list (DeviceListModel pattern: the VM's
-// rebuild hooks drive begin/endResetModel; rows are preformatted strings and
-// delivered unmodified — the T10 byte-frozen row contract).
-//
-// Lifetime: the VM must outlive this model (the composition root and tests
-// guarantee it by declaration order); the destructor unregisters the hooks so
-// a later VM rebuild never calls into a destroyed model.
-class ModuleListModel final : public QAbstractListModel {
+// Multi-column Qt table model over ModulesVM (Name | Signed | Ref | Size | Used by).
+// Driven by ModulesVM's rebuild hooks so column cells always mirror the VM
+// without string parsing.
+class ModuleListModel final : public QAbstractTableModel {
     Q_OBJECT
    public:
+    static constexpr int kColName = 0;
+    static constexpr int kColSigned = 1;
+    static constexpr int kColRef = 2;
+    static constexpr int kColSize = 3;
+    static constexpr int kColUsedBy = 4;
+    static constexpr int kColumnCount = 5;
+
     explicit ModuleListModel(app::ModulesVM& vm, QObject* parent = nullptr);
     ~ModuleListModel() override;
+
     int rowCount(const QModelIndex& parent = {}) const override;
-    QVariant data(const QModelIndex& index, int role) const override;
+    int columnCount(const QModelIndex& parent = {}) const override;
+    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
+    QVariant headerData(int section, Qt::Orientation orientation,
+                        int role = Qt::DisplayRole) const override;
 
    private:
     app::ModulesVM& vm_;

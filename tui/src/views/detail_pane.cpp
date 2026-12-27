@@ -156,6 +156,30 @@ std::vector<RenderedDetailLine> layoutDetailDocument(const app::DetailDocument& 
     const bool narrow = static_cast<int>(wrapCols) < kDetailNarrowThreshold;
     const std::size_t labelCols = narrow ? 0U : computeWideLabelWidth(doc, wrapCols);
     bool emittedSection = false;
+    if (doc.headerTitle.has_value() && !doc.headerTitle->empty()) {
+        for (auto& h :
+             core::wrapToWidth(render::formatChrome(*doc.headerTitle, chromeTheme), wrapCols)) {
+            out.push_back(RenderedDetailLine{.labelPrefix = {},
+                                             .valueText = std::move(h),
+                                             .valueRole = Role::Accent,
+                                             .bold = true});
+        }
+        if (!doc.headerBadges.empty()) {
+            std::string badgeLine;
+            for (const auto& b : doc.headerBadges) {
+                if (!badgeLine.empty())
+                    badgeLine += "  " + std::string(chromeTheme.midDot()) + "  ";
+                badgeLine += "[" + b + "]";
+            }
+            for (auto& bl : core::wrapToWidth(badgeLine, wrapCols)) {
+                out.push_back(RenderedDetailLine{.labelPrefix = {},
+                                                 .valueText = std::move(bl),
+                                                 .valueRole = Role::Muted,
+                                                 .bold = false});
+            }
+        }
+        emittedSection = true;
+    }
     for (const auto& section : doc.sections) {
         if (section.rows.empty()) continue;
         if (emittedSection) out.emplace_back();

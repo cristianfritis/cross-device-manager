@@ -2,6 +2,7 @@
 #include <atomic>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,25 @@ class DeviceListVM {
     // whenever no prober is wired or the probe failed; nullopt on non-device
     // rows. The marker glyph and colour live in the frontend, not here.
     std::optional<core::Criticality> criticalityForRow(int row) const;
+    // Tree metadata for hierarchical GUI/TUI rendering:
+    // - depthForRow: 0 for group headers/top-level rows, 1+ for Connection children.
+    // - groupHeadingForRow / groupCountForRow: populated on group header rows only.
+    // - collapsedGroups: TUI fold/unfold state keyed by group heading.
+    int depthForRow(int row) const;
+    std::optional<std::string> groupHeadingForRow(int row) const;
+    std::optional<std::size_t> groupCountForRow(int row) const;
+    bool isGroupCollapsed(const std::string& heading) const;
+    bool toggleGroupAtRow(int row);
+    // Structured view of the current grouped snapshot (for hierarchical GUI
+    // tree models and search result counters).
+    const std::vector<core::DeviceGroup>& groups() const { return groups_; }
+    const std::vector<core::Device>& snapshot() const { return snapshot_; }
+    core::Criticality criticalityForDevice(const core::Device& device) const;
+    std::size_t totalDeviceCount() const { return snapshot_.size(); }
+    std::size_t matchedDeviceCount() const { return matchedCount_; }
+    std::string countSummary() const;
+    // Selects a device by stable DeviceId if currently visible in the flat rows.
+    bool selectDeviceById(const core::DeviceId& id);
     // devmgrd's note, or empty while it is serving (backend-availability spec).
     // The device ROWS come from sysfs and are unaffected by the daemon, but the
     // disabled-state overlay and every mutation verb on this view are the
@@ -104,6 +124,12 @@ class DeviceListVM {
     std::vector<std::optional<std::string>> rowName_;
     std::vector<std::optional<core::Criticality>> rowCriticality_;
     std::vector<bool> rowIsMessage_;
+    std::vector<int> rowDepth_;
+    std::vector<std::optional<std::string>> rowGroupHeading_;
+    std::vector<std::optional<std::size_t>> rowGroupCount_;
+    std::vector<core::DeviceGroup> groups_;
+    std::set<std::string> collapsedGroups_;
+    std::size_t matchedCount_ = 0;
     // Model snapshot and pure search/grouping index cached on the UI thread so
     // filter keystrokes and view switches rebuild rows without re-copying the
     // model or re-indexing parent relationships.

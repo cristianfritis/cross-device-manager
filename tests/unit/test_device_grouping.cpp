@@ -317,4 +317,67 @@ TEST(DeviceGrouping, DriverGroupsSortCaseFoldedWithByteTieBreakAndSeparateLitera
     EXPECT_EQ(groups[3].rows[1].canonicalName, "Empty Driver Dev");
 }
 
+TEST(DeviceGrouping, TypeViewClassifiesDevicesIntoFunctionalCategories) {
+    const std::vector<Device> devices = {
+        makeDevice("gpu-1", BusType::Pci, "AMD Radeon Graphics", "amdgpu"),
+        makeDevice("nvme-1", BusType::Pci, "Samsung NVMe SSD", "nvme"),
+        makeDevice("nic-1", BusType::Pci, "Intel Wi-Fi 6E", "iwlwifi"),
+        makeDevice("snd-1", BusType::Pci, "HD Audio Controller", "snd_hda_intel"),
+        makeDevice("hid-1", BusType::Usb, "HID Keyboard", "usbhid"),
+        makeDevice("hub-1", BusType::Usb, "xHCI Root Hub", "hub"),
+        makeDevice("br-1", BusType::Pci, "PCIe Root Bridge", "pcieport"),
+    };
+    const auto index = buildDeviceSnapshotIndex(devices);
+    const auto groups = groupDevices(devices, index, DeviceView::Type, "");
+
+    std::vector<std::string> headings;
+    for (const auto& g : groups) headings.push_back(g.heading);
+    EXPECT_EQ(headings, (std::vector<std::string>{
+                            "Display & Graphics", "Storage", "Network & Wireless", "Audio",
+                            "USB & Thunderbolt", "Input & Camera", "System & Bridges"}));
+    EXPECT_EQ(displayDeviceView(DeviceView::Type), "Type");
+    EXPECT_EQ(displayDeviceView(DeviceView::Connection), "Connection");
+}
+
+TEST(DeviceGrouping, ConnectionViewBuildsHierarchyAndPreservesAncestorsOnFilter) {
+    const std::vector<Device> devices = {
+        makeDevice("root-1", BusType::Pci, "PCIe Root Port", "pcieport", std::nullopt,
+                   "/sys/devices/pci0000:00/0000:00:08.1"),
+        makeDevice("xhci-1", BusType::Pci, "USB xHCI Controller", "xhci_hcd", "root-1",
+                   "/sys/devices/pci0000:00/0000:00:08.1/0000:c1:00.3"),
+        makeDevice("mouse-1", BusType::Usb, "Logitech Mouse", "usbhid", "xhci-1",
+                   "/sys/devices/pci0000:00/0000:00:08.1/0000:c1:00.3/usb1/1-1"),
+        makeDevice("gpu-1", BusType::Pci, "AMD GPU", "amdgpu", std::nullopt,
+                   "/sys/devices/pci0000:00/0000:03:00.0"),
+    };
+    const auto index = buildDeviceSnapshotIndex(devices);
+
+    const auto all = groupDevices(devices, index, DeviceView::Connection, "");
+    ASSERT_EQ(all.size(), 1U);  // both root trees live under PCI
+    EXPECT_EQ(all[0].heading, "PCI");
+    ASSERT_EQ(all[0].rows.size(), 4U);
+    // Depth checks: AMD GPU (0), PCIe Root Port (0) -> USB xHCI Controller (1) -> Logitech Mouse
+    // (2)
+    auto findDepth = [&](std::size_t devIdx) -> int {
+        for (const auto& r : all[0].rows)
+            if (r.deviceIndex == devIdx) return r.depth;
+        return -1;
+    };
+    EXPECT_EQ(findDepth(3), 0);
+    EXPECT_EQ(findDepth(0), 0);
+    EXPECT_EQ(findDepth(1), 1);
+    EXPECT_EQ(findDepth(2), 2);
+
+    // Filtering for the leaf retains its ancestor chain so the tree stays connected.
+    const auto filtered = groupDevices(devices, index, DeviceView::Connection, "Logitech Mouse");
+    ASSERT_EQ(filtered.size(), 1U);
+    ASSERT_EQ(filtered[0].rows.size(), 3U);
+    EXPECT_EQ(filtered[0].rows[0].deviceIndex, 0U);
+    EXPECT_EQ(filtered[0].rows[0].depth, 0);
+    EXPECT_EQ(filtered[0].rows[1].deviceIndex, 1U);
+    EXPECT_EQ(filtered[0].rows[1].depth, 1);
+    EXPECT_EQ(filtered[0].rows[2].deviceIndex, 2U);
+    EXPECT_EQ(filtered[0].rows[2].depth, 2);
+}
+
 }  // namespace devmgr::core

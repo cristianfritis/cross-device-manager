@@ -79,15 +79,18 @@ enough. Borders, icons, color, weight, and motion each need a functional reason.
 
 The primary navigation contains four peer views:
 
-1. **Devices** - grouped device list (Bus or Driver view), filter, selection,
-   structured device details, and device/driver actions.
-2. **Modules** - security posture, loaded-module list, filter, selection,
-   structured module details, and load/unload actions.
-3. **Updates** - firmware/DKMS update inventory, availability and request
-   banners, selection, structured release details, and local-cab install.
-4. **Snapshots** - configuration snapshot list and history chain, filter,
-   selection, structured snapshot details, diff, restore preview, and recovery
-   guidance.
+1. **Devices** - collapsible device tree (Bus, Type, Connection, or Driver view)
+   with category icons, status markers, item counts, search match count,
+   structured collapsible details, and device/driver actions.
+2. **Modules** - security posture, multi-column loaded-module table (Name,
+   Signed, Ref, Size, Used by), filter with match count, structured details,
+   and load/unload actions.
+3. **Updates** - grouped update tree separating Available updates, Installed
+   firmware, and DKMS modules with metadata freshness, risk, and verification
+   details, availability and request banners, and local-cab install.
+4. **Snapshots** - configuration snapshot list and history chain with explicit
+   disconnected vs empty-store states and configuration-only scope note, filter,
+   structured details, diff, restore preview, and recovery guidance.
 
 Each view follows the same reading order:
 
@@ -182,9 +185,13 @@ meaningful icons, focus rings, and state boundaries should meet `3:1`.
 For the TUI:
 
 - Default to the terminal's foreground and background.
-- Map accent to cyan/teal, nominal to green plus the dim attribute, success to
+- Map accent to cyan/teal, nominal/active resting state to the terminal's
+  default foreground (never dim green for merely active hardware), success to
   green, warning to yellow, danger to red, and information to blue when
   `ColorCapability::Ansi16` is active.
+- Display a concise marker legend explaining `#` (essential), `~` (in-use),
+  `●`/`*` (active), `○`/`o` (disabled), and `!` (error), and allow live pane
+  width adjustment (`[` / `]` / `=`).
 - Decouple color capability (`Ansi16` / `None`) from glyph capability
   (`Unicode` / `Ascii`): `NO_COLOR` and `--no-color` disable color only without
   changing the glyph tier (preserving byte-identical text within a glyph tier);
@@ -253,9 +260,10 @@ decoration.
 
 ### 5.1 Collections
 
-- Keep group headers (bus or driver) non-selectable and visually quieter than
-  device rows. Devices starts in the Bus view each session and offers an opt-in
-  Driver view through the shared ViewModel.
+- Keep group headers (bus, type, connection, or driver) collapsible with native
+  category icons and item counts, and non-selectable as devices. Devices starts
+  in the Bus view each session and offers Type, Connection, and Driver views
+  through the shared ViewModel, showing a live search match count.
 - Preserve selection by stable identity across refresh, view switching, and
   filtering; when a selected device disappears, fall back to a nearby visible
   device row rather than a header or feedback message.
@@ -279,7 +287,10 @@ unreadable.
 
 ### 5.2 Details
 
-Details are read-only key/value information grouped by meaning:
+Details are read-only key/value information grouped by meaning under a
+prominent header (object name + status/category badges) with collapsible
+sections (keeping `Advanced & identifiers` — sysfs paths, modalias/hardware IDs,
+and internal IDs — collapsed by default yet copyable):
 
 - Identity
 - Current state

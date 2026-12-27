@@ -73,14 +73,30 @@ TEST(UpdateListModelTest, RowsMirrorTheVm) {
         std::vector<core::UpdateCandidate>{candidate("Webcam", "1.2.2", "1.2.4")};
     f.facade.refreshUpdates().wait();
     gui::UpdateListModel model(f.vm);  // ctor rebuild snapshots the refreshed candidate
-    ASSERT_EQ(model.rowCount(), 1);
-    EXPECT_TRUE(model.data(model.index(0, 0), Qt::DisplayRole)
-                    .toString()
-                    .contains(QStringLiteral("Webcam")));
-    // Byte-frozen row fidelity (T10/T11/T12): the model delivers the VM string unmodified.
-    EXPECT_EQ(model.data(model.index(0, 0), Qt::DisplayRole).toString().toStdString(),
-              f.vm.rowsRef()[0]);
-    EXPECT_FALSE(model.data(model.index(0, 0), Qt::DecorationRole).isValid());  // only DisplayRole
+    ASSERT_EQ(model.rowCount(), 1);    // "Available updates (1)" group
+    ASSERT_EQ(model.columnCount(), 4);
+    EXPECT_EQ(model.headerData(0, Qt::Horizontal, Qt::DisplayRole).toString(),
+              QStringLiteral("Component"));
+    EXPECT_EQ(model.headerData(1, Qt::Horizontal, Qt::DisplayRole).toString(),
+              QStringLiteral("Provider"));
+    EXPECT_EQ(model.headerData(2, Qt::Horizontal, Qt::DisplayRole).toString(),
+              QStringLiteral("Version"));
+    EXPECT_EQ(model.headerData(3, Qt::Horizontal, Qt::DisplayRole).toString(),
+              QStringLiteral("Status"));
+
+    const QModelIndex groupIdx = model.index(0, 0);
+    EXPECT_EQ(model.data(groupIdx, Qt::DisplayRole).toString(),
+              QStringLiteral("Available updates (1)"));
+    ASSERT_EQ(model.rowCount(groupIdx), 1);
+    EXPECT_EQ(model.data(model.index(0, 0, groupIdx), Qt::DisplayRole).toString(),
+              QStringLiteral("Webcam"));
+    EXPECT_EQ(model.data(model.index(0, 1, groupIdx), Qt::DisplayRole).toString(),
+              QStringLiteral("fake"));
+    EXPECT_EQ(model.data(model.index(0, 2, groupIdx), Qt::DisplayRole).toString(),
+              QStringLiteral("1.2.2 -> 1.2.4"));
+    EXPECT_EQ(model.data(model.index(0, 3, groupIdx), Qt::DisplayRole).toString(),
+              QStringLiteral("available"));
+    EXPECT_FALSE(model.data(groupIdx, Qt::DecorationRole).isValid());
 }
 
 TEST(UpdateListModelTest, InvariantsHoldAcrossQueuedRebuild) {
@@ -92,15 +108,16 @@ TEST(UpdateListModelTest, InvariantsHoldAcrossQueuedRebuild) {
     // Fatal => any QAbstractItemModel contract violation aborts the test run.
     QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::Fatal);
 
-    EXPECT_EQ(model.rowCount(), 1);
+    ASSERT_EQ(model.rowCount(), 1);
+    EXPECT_EQ(model.rowCount(model.index(0, 0)), 1);
 
     f.provider.enumerateResult_ = std::vector<core::UpdateCandidate>{
         candidate("Webcam", "1.2.2", "1.2.4"), candidate("GPU", "550.100", "550.120")};
     f.facade.refreshUpdates()
         .wait();  // worker done; UpdatesRefreshedEvent -> queueRebuild() queued
     QCoreApplication::processEvents();  // deliver it → rebuild under reset brackets
-    EXPECT_EQ(model.rowCount(), static_cast<int>(f.vm.rowsRef().size()));
-    EXPECT_EQ(model.rowCount(), 2);
+    ASSERT_EQ(model.rowCount(), 1);     // still one "Available updates (2)" group
+    EXPECT_EQ(model.rowCount(model.index(0, 0)), 2);
 }
 
 TEST(UpdateListModelTest, ResetSignalsBracketQueuedRebuild) {

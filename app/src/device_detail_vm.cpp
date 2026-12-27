@@ -9,6 +9,7 @@
 
 #include "devmgr/core/criticality.hpp"
 #include "devmgr/core/device_detail_fields.hpp"
+#include "devmgr/core/device_grouping.hpp"
 #include "devmgr/core/device_presentation.hpp"
 
 namespace devmgr::app {
@@ -52,8 +53,12 @@ std::string driverSummary(const core::Driver& drv) {
     if (drv.kind == core::DriverKind::Builtin) line += " (builtin)";
     if (!drv.version.empty()) line += " v" + drv.version;
     if (drv.kind != core::DriverKind::Builtin) {
-        line +=
-            drv.isSigned ? " — signed: " + drv.signer.value_or("unknown signer") : " — UNSIGNED";
+        if (drv.isSigned) {
+            line +=
+                (drv.signer && !drv.signer->empty()) ? " — signed: " + *drv.signer : " — signed";
+        } else {
+            line += " — UNSIGNED";
+        }
     }
     return line;
 }
@@ -77,6 +82,8 @@ bool isMonospaceDetailField(core::DetailField field) {
 DetailSection buildIdentitySection(const core::Device& d) {
     DetailSection section{.title = "Identity", .rows = {}};
     section.rows.push_back(makeKvRow("Name", core::displayDeviceName(d)));
+    section.rows.push_back(makeKvRow(
+        "Category", std::string(core::displayDeviceCategory(core::classifyDeviceCategory(d)))));
     if (const std::string addr = core::displayDeviceAddress(d); !addr.empty()) {
         section.rows.push_back(makeKvRow("Address", addr, /*monospace=*/true));
     }
@@ -84,7 +91,6 @@ DetailSection buildIdentitySection(const core::Device& d) {
         section.rows.push_back(
             makeKvRow("VID:PID", d.vendorId + ":" + d.productId, /*monospace=*/true));
     }
-    section.rows.push_back(makeKvRow("Id", d.id.value, /*monospace=*/true));
     return section;
 }
 
@@ -107,39 +113,55 @@ DetailSection buildStateSection(const core::Device& d, const ApplicationFacade& 
     return section;
 }
 
-DetailSection buildPropertiesSection(const core::Device& d, const ApplicationFacade& facade) {
-    DetailSection section{.title = "Connection and properties", .rows = {}};
+struct PropertySections {
+    DetailSection summary;
+    DetailSection advanced;
+};
+
+PropertySections buildPropertiesSections(const core::Device& d, const ApplicationFacade& facade) {
+    PropertySections out{
+        .summary = DetailSection{.title = "Connection and properties", .rows = {}},
+        .advanced =
+            DetailSection{
+                .title = "Advanced & identifiers", .rows = {}, .collapsedByDefault = true},
+    };
     const auto fields = core::detailFields(d);
     const auto published = [&fields](core::DetailField field) {
         return std::ranges::any_of(fields, [field](const auto& f) { return f.field == field; });
     };
-    if (!published(core::DetailField::DeviceInstanceId) && !d.nativeId.empty()) {
-        section.rows.push_back(makeKvRow("Identity", d.nativeId, /*monospace=*/true));
-    }
-    if (!d.serial.empty()) {
-        section.rows.push_back(makeKvRow("Serial", d.serial, /*monospace=*/true));
-    }
+
     if (d.boundDriver.has_value() && !d.boundDriver->empty() &&
         !published(core::DetailField::Driver)) {
-        section.rows.push_back(makeKvRow("Driver", *d.boundDriver, /*monospace=*/true));
-    }
-    if (!published(core::DetailField::HardwareIds) && !d.hardwareId.empty()) {
-        section.rows.push_back(makeKvRow("Hardware ID", d.hardwareId, /*monospace=*/true));
+        out.summary.rows.push_back(makeKvRow("Driver", *d.boundDriver, /*monospace=*/true));
     }
     if (d.parent.has_value()) {
         if (const auto parentDev = facade.findById(*d.parent)) {
             if (const std::string parentName = core::displayDeviceName(*parentDev);
                 !parentName.empty()) {
-                section.rows.push_back(makeKvRow("Parent device", parentName));
+                out.summary.rows.push_back(makeKvRow("Parent device", parentName));
             }
         }
-        section.rows.push_back(makeKvRow("Parent", d.parent->value, /*monospace=*/true));
+        out.advanced.rows.push_back(makeKvRow("Parent", d.parent->value, /*monospace=*/true));
     }
     for (const auto& f : fields) {
-        section.rows.push_back(
-            makeKvRow(std::string(f.label), f.value, isMonospaceDetailField(f.field)));
+        const bool isAdvancedField = f.field == core::DetailField::HardwareIds ||
+                                     f.field == core::DetailField::DeviceInstanceId;
+        auto& target = isAdvancedField ? out.advanced.rows : out.summary.rows;
+        target.push_back(makeKvRow(std::string(f.label), f.value, isMonospaceDetailField(f.field)));
     }
-    return section;
+    if (!published(core::DetailField::DeviceInstanceId) && !d.nativeId.empty()) {
+        out.advanced.rows.push_back(makeKvRow("Identity", d.nativeId, /*monospace=*/true));
+    }
+    if (!published(core::DetailField::HardwareIds) && !d.hardwareId.empty()) {
+        out.advanced.rows.push_back(makeKvRow("Hardware ID", d.hardwareId, /*monospace=*/true));
+    }
+    if (!d.serial.empty()) {
+        out.advanced.rows.push_back(makeKvRow("Serial", d.serial, /*monospace=*/true));
+    }
+    if (!d.id.value.empty()) {
+        out.advanced.rows.push_back(makeKvRow("Id", d.id.value, /*monospace=*/true));
+    }
+    return out;
 }
 
 DetailSection buildDriverSection(const core::Device& d, const std::vector<core::Driver>& drivers) {
@@ -192,13 +214,28 @@ DetailDocument DeviceDetailVM::detailDocument(const std::optional<core::DeviceId
 
     const core::Device& d = *dev;
     DetailDocument doc;
+    doc.headerTitle = core::displayDeviceName(d);
+    doc.headerBadges.emplace_back(core::displayBus(d.bus));
+    doc.headerBadges.emplace_back(core::displayDeviceCategory(core::classifyDeviceCategory(d)));
+    doc.headerBadges.emplace_back(core::to_string(d.status));
+    if (const auto facts = facade_.criticalityFacts()) {
+        const auto level = core::classifyDevice(*facts, d.nativeId);
+        if (level != core::Criticality::Ordinary) {
+            doc.headerBadges.emplace_back(core::displayCriticality(level));
+        }
+    }
+
     doc.sections.push_back(buildIdentitySection(d));
     doc.sections.push_back(buildStateSection(d, facade_));
-    if (auto props = buildPropertiesSection(d, facade_); !props.rows.empty()) {
-        doc.sections.push_back(std::move(props));
+    auto propSections = buildPropertiesSections(d, facade_);
+    if (!propSections.summary.rows.empty()) {
+        doc.sections.push_back(std::move(propSections.summary));
     }
     if (auto drivers = buildDriverSection(d, facade_.driverInfo(d.id)); !drivers.rows.empty()) {
         doc.sections.push_back(std::move(drivers));
+    }
+    if (!propSections.advanced.rows.empty()) {
+        doc.sections.push_back(std::move(propSections.advanced));
     }
     return doc;
 }

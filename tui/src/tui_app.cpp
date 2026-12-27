@@ -155,13 +155,17 @@ int runTuiApp(bool selfTest, const Theme& theme) {
             });
         });
 
-    auto devicesPaneWidth = [&] { return views::devicesLeftPaneWidth(screen.dimx()); };
-    // Modules/Updates/Snapshots use a wider left pane than Devices (their rows
-    // carry longer identifiers); shared here so the three views stay in step.
-    // Computed from the LIVE terminal width, not fixed: a hard 72 left the
-    // detail pane six columns wide at the 80-column minimum, where it could
-    // render nothing (views::wideLeftPaneWidth).
-    auto widePaneWidth = [&] { return views::wideLeftPaneWidth(screen.dimx()); };
+    int leftPaneDelta = 0;
+    auto clampPaneWidth = [&](int base) {
+        const int cols = screen.dimx();
+        if (cols <= 0) return std::max(28, base + leftPaneDelta);
+        const int maxLeft = std::max(28, cols - 28);
+        return std::clamp(base + leftPaneDelta, 28, maxLeft);
+    };
+    auto devicesPaneWidth = [&] {
+        return clampPaneWidth(views::devicesLeftPaneWidth(screen.dimx()));
+    };
+    auto widePaneWidth = [&] { return clampPaneWidth(views::wideLeftPaneWidth(screen.dimx())); };
 
     std::string filter;
     const std::string deviceFilterPlaceholder = "filter devices" + std::string(theme.ellipsis());
@@ -207,14 +211,27 @@ int runTuiApp(bool selfTest, const Theme& theme) {
         // (§4.3), add no glyph, never show the cursor on them (B3), and never
         // horizontally reveal/scroll them — elide them statically in place.
         if (listVm.isHeader(s.index)) {
-            return views::renderDeviceRow(render::formatChrome(s.label, theme), /*selected=*/false,
-                                          listFocused, std::nullopt, Role::Muted, theme);
+            std::string headerText = render::formatChrome(s.label, theme);
+            if (const auto heading = listVm.groupHeadingForRow(s.index)) {
+                const bool collapsed = listVm.isGroupCollapsed(*heading);
+                const std::string marker = theme.asciiBorders() ? (collapsed ? "[+] " : "[-] ")
+                                                                : (collapsed ? "▸ " : "▾ ");
+                headerText = marker + headerText;
+            }
+            return views::renderDeviceRow(headerText, /*selected=*/false, listFocused, std::nullopt,
+                                          Role::Muted, theme);
         }
-        // DeviceListVM prefixes device rows with "  " for GUI list indentation;
-        // the TUI already aligns rows through its explicit cursor/status/badge
-        // slot gutter in renderDeviceRow(). Degrade only UI chrome separators
-        // (" — ", " · ") while preserving hardware names verbatim.
-        const std::string raw = s.label.starts_with("  ") ? s.label.substr(2) : s.label;
+        // DeviceListVM prefixes device rows with "  " (plus 2 spaces per
+        // Connection depth). Degrade only UI chrome separators while keeping
+        // hardware names verbatim, and show tree branches for nested children.
+        const int depth = listVm.depthForRow(s.index);
+        std::string raw = s.label.starts_with("  ") ? s.label.substr(2) : s.label;
+        if (depth > 0) {
+            const std::size_t extraIndent = static_cast<std::size_t>(depth) * 2;
+            if (raw.size() >= extraIndent) raw = raw.substr(extraIndent);
+            const std::string branch = theme.asciiBorders() ? "|- " : "└─ ";
+            raw = std::string(static_cast<std::size_t>(depth - 1) * 2, ' ') + branch + raw;
+        }
         const std::string label = render::formatChrome(raw, theme);
         const auto status = listVm.statusForRow(s.index);
         return views::renderDeviceRow(label, s.active, listFocused, glyphForDeviceStatus(status),
@@ -394,13 +411,16 @@ int runTuiApp(bool selfTest, const Theme& theme) {
     Component updatesMenu;  // declared first for the B1 focus query, assigned below
     MenuOption updatesMenuOpt = MenuOption::Vertical();
     updatesMenuOpt.entries_option.transform = [&](const EntryState& s) {
-        // Colour by availability; the "-> <version>"/marker text in the row is the
-        // paired non-colour signal (§10). No state == the placeholder row, which
-        // never takes the cursor (B3).
+        if (updatesVm.isHeader(s.index)) {
+            return render::menuRow(render::formatChrome(s.label, theme), /*selected=*/false,
+                                   updatesMenu->Focused() && !detailFocused, std::nullopt,
+                                   Role::Muted, theme);
+        }
         const auto state = updatesVm.stateForRow(s.index);
         const bool selected = s.active && state.has_value();
-        return render::menuRow(s.label, selected, updatesMenu->Focused() && !detailFocused,
-                               std::nullopt, roleForUpdateState(state), theme);
+        return render::menuRow(render::formatChrome(s.label, theme), selected,
+                               updatesMenu->Focused() && !detailFocused, std::nullopt,
+                               roleForUpdateState(state), theme);
     };
     updatesMenu = Menu(&updatesVm.rowsRef(), &updatesVm.selectedRef(), updatesMenuOpt);
 
@@ -652,7 +672,8 @@ int runTuiApp(bool selfTest, const Theme& theme) {
              .diagnosticLines = daemonDiagnostics,
              .showDiagnostics = showDiagnostics,
              .terminalWidth = term.dimx,
-             .viewLabel = std::string(core::displayDeviceView(listVm.view()))},
+             .viewLabel = std::string(core::displayDeviceView(listVm.view())),
+             .countSummary = listVm.countSummary()},
             theme);
     });
 
@@ -846,6 +867,18 @@ int runTuiApp(bool selfTest, const Theme& theme) {
                 return true;
             case nav::FocusKeyAction::DispatchCommand:
                 break;
+        }
+        if (event == Event::Character('[')) {
+            leftPaneDelta -= 4;
+            return true;
+        }
+        if (event == Event::Character(']')) {
+            leftPaneDelta += 4;
+            return true;
+        }
+        if (event == Event::Character('=')) {
+            leftPaneDelta = 0;
+            return true;
         }
         if (event == Event::Character('/') &&
             (activeTab == 0 || activeTab == 1 || activeTab == 3)) {  // updates has no filter

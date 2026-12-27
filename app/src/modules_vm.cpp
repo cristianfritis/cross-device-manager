@@ -156,16 +156,18 @@ DetailSection buildDepsSection(const core::Result<core::Driver>& info,
     return depsSec;
 }
 
+std::string formatSizeKb(std::uint64_t sizeBytes) {
+    static constexpr std::uint64_t kBytesPerKb = 1024;
+    return std::to_string(static_cast<unsigned long long>(sizeBytes / kBytesPerKb)) + "K";
+}
+
+constexpr const char* kPendingSignatureCell = "Checking...";
+
 void appendModuleInfoSections(DetailDocument& doc, DetailSection& mainSection,
                               const core::Result<core::Driver>& info,
                               const core::Result<core::ModprobeInfo>& mp) {
-    if (info) {
-        if (!info->version.empty()) {
-            mainSection.rows.push_back(makeModuleRow("Version", info->version, /*monospace=*/true));
-        }
-        if (!info->path.empty()) {
-            mainSection.rows.push_back(makeModuleRow("Path", info->path, /*monospace=*/true));
-        }
+    if (info && !info->version.empty()) {
+        mainSection.rows.push_back(makeModuleRow("Version", info->version, /*monospace=*/true));
     }
     doc.sections.push_back(std::move(mainSection));
 
@@ -178,6 +180,12 @@ void appendModuleInfoSections(DetailDocument& doc, DetailSection& mainSection,
     }
     if (auto depsSec = buildDepsSection(info, mp); !depsSec.rows.empty()) {
         doc.sections.push_back(std::move(depsSec));
+    }
+    if (info && !info->path.empty()) {
+        DetailSection advSec{
+            .title = "Advanced & identifiers", .rows = {}, .collapsedByDefault = true};
+        advSec.rows.push_back(makeModuleRow("Path", info->path, /*monospace=*/true));
+        doc.sections.push_back(std::move(advSec));
     }
 }
 
@@ -245,6 +253,7 @@ void ModulesVM::pushEmptyStateRow() {
         return;
     }
     rowNames_.emplace_back(std::nullopt);
+    rowData_.emplace_back(std::nullopt);
 }
 
 void ModulesVM::rebuild() {
@@ -255,14 +264,25 @@ void ModulesVM::rebuild() {
     std::ranges::sort(snapshot_, {}, &core::LoadedModule::name);
     rows_.clear();
     rowNames_.clear();
+    rowData_.clear();
     for (const auto& m : snapshot_) {
         const std::string haystack = toLowerCopy(m.name);
         if (!filter_.empty() && haystack.find(filter_) == std::string::npos) continue;
         const auto sig = signatureCell_.find(m.name);
-        rows_.push_back(
-            formatModuleRow(m, {.signature = sig != signatureCell_.end() ? sig->second : "…",
-                                .holders = joinHolders(m.holders)}));
+        const std::string sigText =
+            sig != signatureCell_.end() ? sig->second : std::string(kPendingSignatureCell);
+        const std::string holders = joinHolders(m.holders);
+        rows_.push_back(formatModuleRow(m, {.signature = sigText, .holders = holders}));
         rowNames_.emplace_back(m.name);
+        rowData_.emplace_back(ModuleRowData{
+            .name = m.name,
+            .signedText = sigText,
+            .refCount = m.refCount,
+            .sizeBytes = m.sizeBytes,
+            .sizeText = formatSizeKb(m.sizeBytes),
+            .usedBy = holders,
+            .criticality = core::classifyModule(m.name, m.refCount, m.holders),
+        });
     }
     if (rows_.empty()) pushEmptyStateRow();
     // A withheld empty-state row can leave the list genuinely empty, and
@@ -272,6 +292,21 @@ void ModulesVM::rebuild() {
                     ? 0
                     : restoreSelection(rowNames_, keep, selected_, static_cast<int>(rows_.size()));
     if (afterRebuild_) afterRebuild_();
+}
+
+std::optional<ModulesVM::ModuleRowData> ModulesVM::moduleRowData(int row) const {
+    if (row < 0 || std::cmp_greater_equal(row, rowData_.size())) return std::nullopt;
+    return rowData_[static_cast<std::size_t>(row)];
+}
+
+std::string ModulesVM::countSummary() const {
+    if (snapshot_.empty()) return "";
+    const std::size_t shown = static_cast<std::size_t>(
+        std::ranges::count_if(rowNames_, [](const auto& n) { return n.has_value(); }));
+    if (!filter_.empty()) {
+        return std::to_string(shown) + " of " + std::to_string(snapshot_.size()) + " matching";
+    }
+    return std::to_string(shown) + (shown == 1 ? " module" : " modules");
 }
 
 std::optional<std::string> ModulesVM::selectedModule() const {
@@ -415,8 +450,28 @@ DetailDocument ModulesVM::detailDocument() const {
     const auto name = selectedModule();
     if (!name) return DetailDocument{.emptyMessage = "(no module selected)", .sections = {}};
     DetailDocument doc;
+    doc.headerTitle = *name;
+    const auto sig = signedForRow(selected_);
+    if (sig == ModuleSignature::Signed) {
+        doc.headerBadges.emplace_back("Signed");
+    } else if (sig == ModuleSignature::Unsigned) {
+        doc.headerBadges.emplace_back("Unsigned");
+    } else {
+        doc.headerBadges.emplace_back("Checking signature");
+    }
+    if (const auto level = criticalityForRow(selected_);
+        level && *level != core::Criticality::Ordinary) {
+        doc.headerBadges.emplace_back(core::displayCriticality(*level));
+    }
     DetailSection mainSec{.title = "Module", .rows = {}};
     mainSec.rows.push_back(makeModuleRow("Module", *name, /*monospace=*/true));
+    if (const auto data = moduleRowData(selected_)) {
+        mainSec.rows.push_back(makeModuleRow("Ref count", std::to_string(data->refCount), true));
+        mainSec.rows.push_back(makeModuleRow("Size", data->sizeText, true));
+        if (!data->usedBy.empty()) {
+            mainSec.rows.push_back(makeModuleRow("Used by", data->usedBy, true));
+        }
+    }
     if (const auto level = criticalityForRow(selected_);
         level && *level != core::Criticality::Ordinary) {
         mainSec.rows.push_back(

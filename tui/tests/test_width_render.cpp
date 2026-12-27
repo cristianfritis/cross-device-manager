@@ -68,12 +68,16 @@ TEST(WidthRender, CjkCombiningAndInvalidUtf8NeverCorruptPaneBorders) {
             EXPECT_LE(core::displayWidth(row), static_cast<std::size_t>(s.w))
                 << "@" << s.w << "x" << s.h << " row " << y << ": " << row;
         }
-        // Rightmost border of the detail pane stays intact on the list rows (below filter sep y=5).
-        for (int y = 6; y < s.h - 2; ++y) {
+        // Rightmost border of the detail pane stays intact on the list rows
+        // (below filter sep y=5 and above the bottom border at y=s.h-3, marker
+        // legend at y=s.h-2, and status bar at y=s.h-1).
+        for (int y = 6; y < s.h - 3; ++y) {
             EXPECT_EQ(screen.PixelAt(0, y).character, "│") << "@" << s.w << " y=" << y;
             EXPECT_EQ(screen.PixelAt(45, y).character, "│") << "@" << s.w << " y=" << y;
             EXPECT_EQ(screen.PixelAt(s.w - 1, y).character, "│") << "@" << s.w << " y=" << y;
         }
+        EXPECT_NE(rowText(screen, s.h - 2).find("Markers:"), std::string::npos)
+            << "@" << s.w << "x" << s.h;
     }
 }
 

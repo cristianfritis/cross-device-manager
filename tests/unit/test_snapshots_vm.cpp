@@ -123,14 +123,16 @@ TEST_F(SnapshotsVmTest, PlaceholderRowWhenEmptyNeverActionable) {
     app::SnapshotsVM vm(facade_, bus_, dispatcher_);
     vm.rebuild();
     ASSERT_EQ(vm.rowsRef().size(), 1U);
-    EXPECT_EQ(vm.rowsRef()[0], "(no snapshots)");
+    EXPECT_EQ(vm.rowsRef()[0],
+              "No snapshots yet — create one to save device and module configuration.");
     EXPECT_FALSE(vm.selectedRestore().has_value());
     EXPECT_FALSE(vm.selectedDelete().has_value());
     // B4: the placeholder row is the ONE empty indicator; the counts banner has
     // nothing to summarise and stays empty so neither frontend renders a second
     // "no snapshots" above the list.
     EXPECT_EQ(vm.banner(), "");
-    EXPECT_EQ(vm.detailLines(), std::vector<std::string>{"(no snapshot selected)"});
+    ASSERT_EQ(vm.detailLines().size(), 1U);
+    EXPECT_NE(vm.detailLines()[0].find("configuration only"), std::string::npos);
 }
 
 TEST_F(SnapshotsVmTest, CorruptSnapshotRefusesRestoreLocallyButAllowsDelete) {
@@ -143,7 +145,8 @@ TEST_F(SnapshotsVmTest, CorruptSnapshotRefusesRestoreLocallyButAllowsDelete) {
     EXPECT_EQ(del->id, std::string(64, 'b'));
     EXPECT_NE(del->confirmText.find("cannot be undone"), std::string::npos);
     const auto detail = vm.detailLines();
-    EXPECT_NE(detail.back().find("corrupt"), std::string::npos);
+    EXPECT_TRUE(std::ranges::any_of(
+        detail, [](const std::string& l) { return l.find("corrupt") != std::string::npos; }));
 }
 
 TEST_F(SnapshotsVmTest, SelectedRestoreCarriesIdAndOutcomeSemanticsConfirmText) {
@@ -162,13 +165,15 @@ TEST_F(SnapshotsVmTest, DetailLinesShowFullIdParentAndPayloadCounts) {
     app::SnapshotsVM vm(facade_, bus_, dispatcher_);
     vm.rebuild();
     const auto lines = vm.detailLines();
-    ASSERT_GE(lines.size(), 6U);
-    EXPECT_EQ(lines[0], "Id:      " + std::string(64, 'a'));
-    EXPECT_EQ(lines[1], "Parent:  (none)");
-    EXPECT_EQ(lines[2], "Created: 2020-09-13 12:26");
-    EXPECT_EQ(lines[3], "Trigger: auto");
-    EXPECT_EQ(lines[4], "Reason:  DisableDevice /sys/devices/usb1/1-4");
-    EXPECT_EQ(lines[5], "Payload: 2 entries, 1 modprobe files");
+    ASSERT_GE(lines.size(), 7U);
+    EXPECT_EQ(lines[0], "Created: 2020-09-13 12:26");
+    EXPECT_EQ(lines[1], "Trigger: auto");
+    EXPECT_EQ(lines[2], "Reason:  DisableDevice /sys/devices/usb1/1-4");
+    EXPECT_EQ(lines[3], "Payload: 2 entries, 1 modprobe files");
+    EXPECT_TRUE(lines[4].starts_with("Scope:")) << lines[4];
+    EXPECT_NE(lines[4].find("configuration only"), std::string::npos);
+    EXPECT_EQ(lines[5], "Id:      " + std::string(64, 'a'));
+    EXPECT_EQ(lines[6], "Parent:  (none)");
 }
 
 TEST_F(SnapshotsVmTest, BannerCountsTriggersAndUnhealthy) {
@@ -567,10 +572,10 @@ TEST_F(SnapshotsVmTest, UnreachableDaemonSuppressesEmptyPlaceholder) {
     app::SnapshotsVM vm(facade_, bus_, dispatcher_);
     vm.rebuild();
 
-    // "(no snapshots)" asserts a query that completed and found nothing. The
-    // query never completed, so the row that claims it must not render.
-    for (const auto& row : vm.rowsRef()) EXPECT_EQ(row.find("(no snapshots)"), std::string::npos);
-    // ...and the explanation takes its place rather than leaving a blank region.
+    // Explicitly distinguishes disconnected service from an empty store.
+    ASSERT_EQ(vm.rowsRef().size(), 1U);
+    EXPECT_EQ(vm.rowsRef()[0], "Device service disconnected — snapshots cannot be loaded.");
+    EXPECT_EQ(vm.rowsRef()[0].find("No snapshots yet"), std::string::npos);
     EXPECT_NE(vm.banner().find(tests::kDevmgrdUnreachableSentence), std::string::npos);
 }
 
@@ -580,7 +585,8 @@ TEST_F(SnapshotsVmTest, HealthyEmptyStoreStillClaimsEmptyAndCarriesNoNote) {
     vm.rebuild();
 
     ASSERT_EQ(vm.rowsRef().size(), 1U);
-    EXPECT_EQ(vm.rowsRef()[0], "(no snapshots)");  // checked, genuinely empty
+    EXPECT_EQ(vm.rowsRef()[0],
+              "No snapshots yet — create one to save device and module configuration.");
     EXPECT_TRUE(vm.availabilityNotes().empty());
     EXPECT_EQ(vm.banner(), "");  // B4: no second empty indicator
 }

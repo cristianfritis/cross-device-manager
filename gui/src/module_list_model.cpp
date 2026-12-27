@@ -2,14 +2,15 @@
 
 #include <cstddef>
 
-#include "gui/src/prose_row_delegate.hpp"
+#include <QFontDatabase>
 
 #include "devmgr/core/criticality.hpp"
+#include "gui/src/prose_row_delegate.hpp"
 
 namespace devmgr::gui {
 
 ModuleListModel::ModuleListModel(app::ModulesVM& vm, QObject* parent)
-    : QAbstractListModel(parent), vm_(vm) {
+    : QAbstractTableModel(parent), vm_(vm) {
     vm_.setRebuildHooks([this] { beginResetModel(); }, [this] { endResetModel(); });
     vm_.rebuild();
 }
@@ -22,24 +23,73 @@ int ModuleListModel::rowCount(const QModelIndex& parent) const {
     return parent.isValid() ? 0 : static_cast<int>(vm_.rowsRef().size());
 }
 
-QVariant ModuleListModel::data(const QModelIndex& index, int role) const {
-    if (!index.isValid() || index.row() >= rowCount({})) return {};
-    // A wholly unsupported tab has no data at all: pushEmptyStateRow() makes the
-    // shared sentence the single row, so unsupportedContent() having a value IS
-    // the statement that every row here is prose. ProseRowDelegate wraps it;
-    // every data row keeps the DESIGN §2.4 elide.
-    if (role == kProseRowRole) return vm_.unsupportedContent().has_value();
-    if (role != Qt::DisplayRole) return {};
-    QString text = QString::fromStdString(vm_.rowsRef()[static_cast<std::size_t>(index.row())]);
-    // R6 parity: the TUI marks a load-bearing module with a warning-coloured
-    // glyph badge; the GUI has no colour this cycle (DESIGN §9 exception), so it
-    // spells the same shared fact out in words. Both read the SAME
-    // criticalityForRow() — neither surface re-derives it.
-    if (const auto level = vm_.criticalityForRow(index.row());
-        level && *level != core::Criticality::Ordinary) {
-        text += QString("  [%1]").arg(QString::fromStdString(core::displayCriticality(*level)));
+int ModuleListModel::columnCount(const QModelIndex& parent) const {
+    return parent.isValid() ? 0 : kColumnCount;
+}
+
+QVariant ModuleListModel::headerData(int section, Qt::Orientation orientation, int role) const {
+    if (orientation != Qt::Horizontal) return {};
+    if (role == Qt::TextAlignmentRole && (section == kColRef || section == kColSize)) {
+        return static_cast<int>(Qt::AlignRight | Qt::AlignVCenter);
     }
-    return text;
+    if (role != Qt::DisplayRole) return {};
+    switch (section) {
+        case kColName:
+            return QStringLiteral("Name");
+        case kColSigned:
+            return QStringLiteral("Signed");
+        case kColRef:
+            return QStringLiteral("Ref");
+        case kColSize:
+            return QStringLiteral("Size");
+        case kColUsedBy:
+            return QStringLiteral("Used by");
+        default:
+            return {};
+    }
+}
+
+QVariant ModuleListModel::data(const QModelIndex& index, int role) const {
+    if (!index.isValid() || index.row() < 0 || index.row() >= rowCount({})) return {};
+    if (role == kProseRowRole) return vm_.unsupportedContent().has_value();
+
+    const auto cell = vm_.moduleRowData(index.row());
+    if (!cell.has_value()) {
+        if (role == Qt::DisplayRole && index.column() == kColName) {
+            return QString::fromStdString(vm_.rowsRef()[static_cast<std::size_t>(index.row())]);
+        }
+        return {};
+    }
+
+    if (role == Qt::TextAlignmentRole &&
+        (index.column() == kColRef || index.column() == kColSize)) {
+        return static_cast<int>(Qt::AlignRight | Qt::AlignVCenter);
+    }
+    if (role == Qt::FontRole && (index.column() == kColRef || index.column() == kColSize)) {
+        return QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    }
+    if (role != Qt::DisplayRole) return {};
+
+    switch (index.column()) {
+        case kColName: {
+            QString name = QString::fromStdString(cell->name);
+            if (cell->criticality != core::Criticality::Ordinary) {
+                name += QStringLiteral("  [%1]").arg(
+                    QString::fromStdString(core::displayCriticality(cell->criticality)));
+            }
+            return name;
+        }
+        case kColSigned:
+            return QString::fromStdString(cell->signedText);
+        case kColRef:
+            return QString::number(cell->refCount);
+        case kColSize:
+            return QString::fromStdString(cell->sizeText);
+        case kColUsedBy:
+            return QString::fromStdString(cell->usedBy);
+        default:
+            return {};
+    }
 }
 
 }  // namespace devmgr::gui

@@ -94,7 +94,7 @@ TEST(DeviceListVmCriticality, HeaderAndPlaceholderRowsCarryNoNameOrCriticality) 
     app::DeviceListVM vm(f.facade, f.bus, f.dispatcher);
     f.facade.refresh().wait();
 
-    const int header = rowContaining(vm.rowsRef(), "── PCI ──");
+    const int header = rowContaining(vm.rowsRef(), "── PCI (1) ──");
     ASSERT_GE(header, 0);
     EXPECT_FALSE(vm.nameForRow(header).has_value());
     EXPECT_FALSE(vm.criticalityForRow(header).has_value());

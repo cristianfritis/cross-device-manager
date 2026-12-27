@@ -50,12 +50,28 @@ class ModulesVM {
     // serialization (see the dtor note in the .cpp).
     ~ModulesVM();
 
+    // Structured per-row cells for multi-column views (GUI QTreeView table)
+    // so frontends never parse formatted row text.
+    struct ModuleRowData {
+        std::string name;
+        std::string signedText;
+        long refCount = 0;
+        std::uint64_t sizeBytes = 0;
+        std::string sizeText;
+        std::string usedBy;
+        core::Criticality criticality = core::Criticality::Ordinary;
+    };
+
     // The TUI reveals overflowing names inside this cell, never across Signed.
     static constexpr int kNameCols = 28;
     std::vector<std::string>& rowsRef() { return rows_; }
     int& selectedRef() { return selected_; }
     void setFilter(std::string filter);
+    const std::string& filter() const { return filter_; }
     std::optional<std::string> selectedModule() const;
+    std::optional<ModuleRowData> moduleRowData(int row) const;
+    std::size_t totalModuleCount() const { return snapshot_.size(); }
+    std::string countSummary() const;
     // Per-row signature state for TUI colouring (read-only; no wording change).
     // nullopt for the placeholder and out-of-range rows. Reads the same
     // signature cell the row already shows, so colour and text never disagree.
@@ -103,6 +119,7 @@ class ModulesVM {
     std::string filter_;
     std::vector<std::string> rows_;
     std::vector<std::optional<std::string>> rowNames_;  // nullopt == placeholder row
+    std::vector<std::optional<ModuleRowData>> rowData_;
     std::vector<core::LoadedModule> snapshot_;
     std::map<std::string, std::string> signatureCell_;  // name -> "yes (…)" | "NO" | "…"
     std::atomic<bool> rebuildQueued_{false};

@@ -807,9 +807,12 @@ TEST(CliList, MalformedNewOptionsFailBeforeEnumerationOrChannelUse) {
          "devmgr: --view may only be specified once\n"},
         {{"devices", "list", "--filter", "a", "--filter", "b"},
          "devmgr: --filter may only be specified once\n"},
-        {{"devices", "list", "--view", "Driver"}, "devmgr: --view must be bus or driver\n"},
-        {{"devices", "list", "--view", "type"}, "devmgr: --view must be bus or driver\n"},
-        {{"devices", "list", "--view", ""}, "devmgr: --view must be bus or driver\n"},
+        {{"devices", "list", "--view", "Driver"},
+         "devmgr: --view must be bus, type, connection, or driver\n"},
+        {{"devices", "list", "--view", "bogus"},
+         "devmgr: --view must be bus, type, connection, or driver\n"},
+        {{"devices", "list", "--view", ""},
+         "devmgr: --view must be bus, type, connection, or driver\n"},
     };
     for (const auto& c : cases) {
         Inventory f;
@@ -993,6 +996,17 @@ TEST(CliList, GroupedDriverHumanAndJsonPinSchemasOrderAndDuplicateNoDriver) {
     ASSERT_EQ(busGroups.size(), 2U);
     EXPECT_EQ(busGroups[0]["group"], "USB");
     EXPECT_EQ(busGroups[1]["group"], "Platform");
+
+    // --view type groups by functional category; --view connection indents children under parents.
+    const auto typeOut = f.invoke({"devices", "list", "--view", "type"});
+    EXPECT_EQ(typeOut.code, cli::kOk);
+    EXPECT_NE(typeOut.out.find("── Input & Camera ──"), std::string::npos) << typeOut.out;
+    EXPECT_NE(typeOut.out.find("HID Mouse"), std::string::npos) << typeOut.out;
+
+    const auto connOut = f.invoke({"devices", "list", "--view", "connection"});
+    EXPECT_EQ(connOut.code, cli::kOk);
+    EXPECT_NE(connOut.out.find("  Logitech Hub"), std::string::npos) << connOut.out;
+    EXPECT_NE(connOut.out.find("    HID Mouse"), std::string::npos) << connOut.out;
 
     EXPECT_EQ(f.channel.calls, 0);
 }

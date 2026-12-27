@@ -193,8 +193,10 @@ TEST(ThemeClassify, UnknownNonUtf8NonTtySshTmuxScreenDefaultToAscii) {
 TEST(ThemeDecorate, Ansi16MapsRolesToAnsiColoursAndNoneIsIdentity) {
     const Theme colored(ColorCapability::Ansi16, GlyphCapability::Unicode);
     EXPECT_EQ(renderRole(colored, Role::Accent).foreground_color, Color::Cyan);
-    EXPECT_EQ(renderRole(colored, Role::Nominal).foreground_color, Color::Green);
-    EXPECT_TRUE(renderRole(colored, Role::Nominal).dim);
+    // Nominal uses the terminal's default foreground at full contrast (never
+    // dim green, which lowered readability and implied "verified healthy").
+    EXPECT_EQ(renderRole(colored, Role::Nominal).foreground_color, Color::Default);
+    EXPECT_FALSE(renderRole(colored, Role::Nominal).dim);
     EXPECT_EQ(renderRole(colored, Role::Success).foreground_color, Color::Green);
     EXPECT_FALSE(renderRole(colored, Role::Success).dim);
     EXPECT_EQ(renderRole(colored, Role::Warning).foreground_color, Color::Yellow);

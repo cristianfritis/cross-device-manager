@@ -269,10 +269,12 @@ TEST_F(SysfsControllerTest, BindAndProbeVerificationDetectMissingAndWrongDriver)
 
 TEST_F(SysfsControllerTest, VerificationReportsNotFoundWhenDeviceDisconnectsMidAction) {
     const auto dev = makePciDevice(root_);
-    std::thread disconnectSim([dev]() {
+    std::thread disconnectSim([dev, root = root_]() {
         std::this_thread::sleep_for(std::chrono::milliseconds{10});
         std::error_code ec;
-        fs::remove_all(dev, ec);
+        // Atomic rename simulates kernel device removal without a partial
+        // remove_all window where dev/driver disappears before dev itself.
+        fs::rename(dev, root / "disconnected-dev", ec);
     });
     SysfsDeviceController c(
         root_.string(), SysfsControllerOptions{.verifyDriverState = true,

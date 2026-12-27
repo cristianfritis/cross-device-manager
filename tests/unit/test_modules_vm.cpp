@@ -62,7 +62,7 @@ TEST_F(ModulesVMTest, RebuildListsModulesWithPlaceholderSignature) {
     v.rebuild();
     ASSERT_EQ(v.rowsRef().size(), 1U);
     EXPECT_NE(v.rowsRef()[0].find("dummy"), std::string::npos);
-    EXPECT_NE(v.rowsRef()[0].find("…"), std::string::npos);  // async fill pending
+    EXPECT_NE(v.rowsRef()[0].find("Checking..."), std::string::npos);  // async fill pending
     EXPECT_EQ(v.selectedModule(), "dummy");
 }
 
@@ -417,8 +417,9 @@ TEST_F(ModulesVMTest, LongNamesStayInTheirColumnWithoutChangingModuleIdentity) {
     EXPECT_EQ(v.selectedModule(), ordinary);
     EXPECT_EQ(v.detailLines().front(), "Module:  " + ordinary);
 
-    // Name and the pending signature each contain a one-column UTF-8 ellipsis.
-    EXPECT_TRUE(v.rowsRef()[0].starts_with(std::string(27, 'a') + "… …"));
+    // Name uses a one-column UTF-8 ellipsis; pending signature reads "Checking...".
+    EXPECT_TRUE(v.rowsRef()[0].starts_with(std::string(27, 'a') + "… Checking..."))
+        << v.rowsRef()[0];
     v.fillSignatures().wait();  // unseeded drivers resolve to "?"
     EXPECT_EQ(v.rowsRef()[0], std::string(27, 'a') + "… ?                       0       4K  ");
     EXPECT_EQ(v.rowsRef()[1], std::string(27, 'b') + "… ?                      12       4K  ");

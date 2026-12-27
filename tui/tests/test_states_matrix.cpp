@@ -130,7 +130,7 @@ struct RoleColour {
 };
 const std::array<RoleColour, 7> kRoleColours{{
     {Role::Accent, Color::Cyan, false},
-    {Role::Nominal, Color::Green, true},  // resting state: green quieted by dim
+    {Role::Nominal, Color::Default, false},  // resting active state: high-contrast neutral
     {Role::Success, Color::Green, false},
     {Role::Warning, Color::Yellow, false},
     {Role::Danger, Color::Red, false},
@@ -525,36 +525,35 @@ void expectRowMatrix(const std::vector<RowState>& states, const char* view) {
 
 TEST(PerViewColourMatrix, UpdatesEveryState) {
     expectRowMatrix({{"Dock fw    1.0 -> 1.1 available", Role::Info, Color::Blue, false},
-                     {"SSD fw     up to date", Role::Nominal, Color::Green, true},
+                     {"SSD fw     up to date", Role::Nominal, Color::Default, false},
                      {"BIOS       error: refresh failed", Role::Danger, Color::Red, false}},
                     "updates");
 }
 
 TEST(PerViewColourMatrix, SnapshotsEveryState) {
     expectRowMatrix({{"a1b2c3 boot   HEAD", Role::Accent, Color::Cyan, false},
-                     {"7f8e9d auto   healthy", Role::Nominal, Color::Green, true},
+                     {"7f8e9d auto   healthy", Role::Nominal, Color::Default, false},
                      {"d4e5f6 manual corrupt", Role::Danger, Color::Red, false},
                      {"99aa88 auto   unsupported", Role::Warning, Color::Yellow, false}},
                     "snapshots");
 }
 
 TEST(PerViewColourMatrix, ModulesEveryState) {
-    expectRowMatrix({{"i915     signed: yes", Role::Nominal, Color::Green, true},
+    expectRowMatrix({{"i915     signed: yes", Role::Nominal, Color::Default, false},
                      {"nvidia   signed: NO", Role::Danger, Color::Red, false},
                      {"acpi     signed: ?", Role::Muted, Color::Default, true}},
                     "modules");
 }
 
-// Devices carry a glyph as well as a colour. Enabled is the resting state (dim
-// green, not the loud success green); the four others are the states pass 1
-// never rendered on real hardware. Disabled is muted rather than danger, so red
-// is left meaning a fault and nothing else.
+// Devices carry a glyph as well as a colour. Active/enabled uses neutral
+// high-contrast foreground so active is not conflated with "verified healthy";
+// disabled is muted rather than danger, leaving red strictly for faults.
 TEST(PerViewColourMatrix, DevicesEveryStateRenders) {
     const Theme full(ColorMode::Full, false);
     const Theme mono(ColorMode::Mono, false);
     const std::array<std::tuple<const char*, Role, Color, bool, render::Glyph, const char*>, 5>
         cases{{
-            {"eth0 enabled", Role::Nominal, Color::Green, true, render::Glyph::Enabled, "+"},
+            {"eth0 enabled", Role::Nominal, Color::Default, false, render::Glyph::Enabled, "+"},
             {"eth1 disabled", Role::Muted, Color::Default, true, render::Glyph::Disabled, "-"},
             {"usb0 transitioning", Role::Warning, Color::Yellow, false, render::Glyph::Unavailable,
              "?"},

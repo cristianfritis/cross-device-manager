@@ -1,7 +1,7 @@
 #pragma once
 #include <QStyledItemDelegate>
 
-class QListView;
+class QAbstractItemView;
 
 namespace devmgr::gui {
 
@@ -29,7 +29,7 @@ class ProseRowDelegate final : public QStyledItemDelegate {
    public:
     // `view` is the delegate's parent and outlives it; it supplies the wrap
     // width, which sizeHint() cannot get from the option rect.
-    explicit ProseRowDelegate(QListView* view);
+    explicit ProseRowDelegate(QAbstractItemView* view);
 
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     void paint(QPainter* painter, const QStyleOptionViewItem& option,
@@ -39,7 +39,7 @@ class ProseRowDelegate final : public QStyledItemDelegate {
     // Width available to the text, viewport minus the style's own item margins.
     [[nodiscard]] int textWidth(const QStyleOptionViewItem& option) const;
 
-    QListView* view_;
+    QAbstractItemView* view_;
 };
 
 }  // namespace devmgr::gui
