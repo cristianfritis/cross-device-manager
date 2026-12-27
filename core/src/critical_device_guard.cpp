@@ -33,10 +33,18 @@ GuardVerdict evaluateDisable(const pal::CriticalityFacts& facts,
         return {.allowed = false, .reason = "backs the root filesystem"};
     if (anyUnder(facts.bootBackingPaths, targetNativeId))
         return {.allowed = false, .reason = "backs the boot filesystem"};
+    if (anyUnder(facts.mountedStoragePaths, targetNativeId))
+        return {.allowed = false, .reason = "backs a mounted filesystem"};
     if (wouldRemoveAll(facts.keyboardPaths, targetNativeId))
         return {.allowed = false, .reason = "would disable the only keyboard"};
     if (wouldRemoveAll(facts.pointerPaths, targetNativeId))
         return {.allowed = false, .reason = "would disable the only pointer"};
+    if (facts.keyboardPaths.empty() && wouldRemoveAll(facts.activeNetworkPaths, targetNativeId))
+        return {.allowed = false,
+                .reason = "would disable the only active network interface on a headless host"};
+    if (!facts.incompleteReasons.empty())
+        return {.allowed = false,
+                .reason = "criticality evidence incomplete: " + facts.incompleteReasons.front()};
     return {};
 }
 

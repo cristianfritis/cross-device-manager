@@ -116,3 +116,38 @@ TEST(EvaluateModuleUnload, HarmlessBoundDevicesAllowed) {
     m.affectedDevicePaths = {"/sys/devices/pci0000:00/usb1/1-2"};  // unrelated device
     EXPECT_TRUE(devmgr::services::evaluateModuleUnload(facts, m).allowed);
 }
+
+TEST(CriticalDeviceGuardTest, RefusesMountedStorageFilesystem) {
+    auto f = facts();
+    f.mountedStoragePaths = {"/sys/devices/pci0000:00/usb2/2-1/2-1:1.0/host4/block/sdb1"};
+    const auto v = evaluateDisable(f, "/sys/devices/pci0000:00/usb2/2-1");
+    EXPECT_FALSE(v.allowed);
+    EXPECT_EQ(v.reason, "backs a mounted filesystem");
+}
+
+TEST(CriticalDeviceGuardTest, RefusesSoleActiveNetworkOnHeadlessHostOnly) {
+    CriticalityFacts headless;
+    headless.activeNetworkPaths = {"/sys/devices/pci0000:00/0000:02:00.0"};
+    const auto refused = evaluateDisable(headless, "/sys/devices/pci0000:00/0000:02:00.0");
+    EXPECT_FALSE(refused.allowed);
+    EXPECT_NE(refused.reason.find("headless"), std::string::npos);
+
+    // Adding a second active NIC allows disabling the first even when headless.
+    headless.activeNetworkPaths.push_back("/sys/devices/pci0000:00/0000:03:00.0");
+    EXPECT_TRUE(evaluateDisable(headless, "/sys/devices/pci0000:00/0000:02:00.0").allowed);
+
+    // On a desktop with a local keyboard, disabling the sole active NIC is allowed.
+    CriticalityFacts desktop;
+    desktop.keyboardPaths = {"/sys/devices/platform/i8042/serio0/input/input1"};
+    desktop.activeNetworkPaths = {"/sys/devices/pci0000:00/0000:02:00.0"};
+    EXPECT_TRUE(evaluateDisable(desktop, "/sys/devices/pci0000:00/0000:02:00.0").allowed);
+}
+
+TEST(CriticalDeviceGuardTest, FailsClosedOnIncompleteCriticalityEvidence) {
+    CriticalityFacts f;
+    f.incompleteReasons = {"cannot resolve / backing device /dev/nvme0n1p2"};
+    const auto v = evaluateDisable(f, "/sys/devices/pci0000:00/usb1/1-9");
+    EXPECT_FALSE(v.allowed);
+    EXPECT_NE(v.reason.find("criticality evidence incomplete"), std::string::npos);
+    EXPECT_NE(v.reason.find("/dev/nvme0n1p2"), std::string::npos);
+}

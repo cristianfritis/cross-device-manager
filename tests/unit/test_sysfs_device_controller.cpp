@@ -1,8 +1,10 @@
 #include <unistd.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 
 #include <gtest/gtest.h>
 
@@ -10,6 +12,7 @@
 
 namespace fs = std::filesystem;
 using devmgr::core::Error;
+using devmgr::platform_linux::SysfsControllerOptions;
 using devmgr::platform_linux::SysfsDeviceController;
 
 namespace {
@@ -105,7 +108,7 @@ std::string slurp(const fs::path& p) {
 
 TEST_F(SysfsControllerTest, DisableWithoutAuthorizedUnbindsAndReportsDriver) {
     const auto dev = makePciDevice(root_);
-    SysfsDeviceController c(root_.string());
+    SysfsDeviceController c(root_.string(), {.verifyDriverState = false});
     auto r = c.setEnabled(dev.string(), false, "");
     ASSERT_TRUE(r.has_value()) << r.error().message;
     ASSERT_TRUE(r->has_value());
@@ -125,7 +128,7 @@ TEST_F(SysfsControllerTest, DisableWithNoBoundDriverReportsEmptyUnbindMechanism)
 
 TEST_F(SysfsControllerTest, EnableUsesDriverOverrideThenProbeThenClearsOverride) {
     const auto dev = makePciDevice(root_);
-    SysfsDeviceController c(root_.string());
+    SysfsDeviceController c(root_.string(), {.verifyDriverState = false});
     auto r = c.setEnabled(dev.string(), true, "virtio-pci");
     ASSERT_TRUE(r.has_value()) << r.error().message;
     EXPECT_FALSE(r->has_value());  // enables report nullopt
@@ -136,7 +139,7 @@ TEST_F(SysfsControllerTest, EnableUsesDriverOverrideThenProbeThenClearsOverride)
 
 TEST_F(SysfsControllerTest, EnableWithoutHintSkipsOverride) {
     const auto dev = makePciDevice(root_);
-    SysfsDeviceController c(root_.string());
+    SysfsDeviceController c(root_.string(), {.verifyDriverState = false});
     auto r = c.setEnabled(dev.string(), true, "");
     ASSERT_TRUE(r.has_value());
     EXPECT_EQ(slurp(root_ / "bus/pci/drivers_probe"), "0000:03:00.0");
@@ -154,7 +157,7 @@ TEST_F(SysfsControllerTest, UsbAuthorizedPathStillWinsWhenAttrExists) {
 
 TEST_F(SysfsControllerTest, SurgicalUnbindWritesDeviceNameToDriverUnbind) {
     const auto dev = makePciDevice(root_);
-    SysfsDeviceController c(root_.string());
+    SysfsDeviceController c(root_.string(), {.verifyDriverState = false});
     ASSERT_TRUE(c.unbindDriver(dev.string()).has_value());
     EXPECT_EQ(slurp(root_ / "bus/pci/drivers/virtio-pci/unbind"), "0000:03:00.0");
 }
@@ -171,7 +174,7 @@ TEST_F(SysfsControllerTest, SurgicalUnbindWithoutDriverIsNotFound) {
 TEST_F(SysfsControllerTest, SurgicalBindWritesDeviceNameToNamedDriverBind) {
     const auto dev = makePciDevice(root_);
     fs::remove(dev / "driver");
-    SysfsDeviceController c(root_.string());
+    SysfsDeviceController c(root_.string(), {.verifyDriverState = false});
     ASSERT_TRUE(c.bindDriver(dev.string(), "virtio-pci").has_value());
     EXPECT_EQ(slurp(root_ / "bus/pci/drivers/virtio-pci/bind"), "0000:03:00.0");
 }
@@ -182,4 +185,102 @@ TEST_F(SysfsControllerTest, SurgicalBindToUnknownDriverIsNotFound) {
     auto r = c.bindDriver(dev.string(), "no_such_driver");
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().code, Error::Code::NotFound);
+}
+
+// ---- S03: Post-write real-state verification --------------------------------
+
+TEST_F(SysfsControllerTest, AuthorizedReadBackMismatchReportsIoError) {
+    // Symlink `authorized` to /dev/null: writing succeeds, reading back yields
+    // empty string instead of "0", triggering real post-write mismatch detection.
+    fs::remove(device_ / "authorized");
+    fs::create_symlink("/dev/null", device_ / "authorized");
+
+    SysfsDeviceController c(
+        root_.string(), SysfsControllerOptions{.verifyDriverState = true,
+                                               .verifyTimeout = std::chrono::milliseconds{15},
+                                               .verifyPollInterval = std::chrono::milliseconds{3}});
+    auto r = c.setEnabled(device_.string(), false, "");
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, Error::Code::Io);
+    EXPECT_NE(r.error().message.find("observed state"), std::string::npos);
+    EXPECT_NE(r.error().message.find("instead of '0'"), std::string::npos);
+}
+
+TEST_F(SysfsControllerTest, UnbindVerificationFailsWhenDriverRemainsBound) {
+    const auto dev = makePciDevice(root_);
+    SysfsDeviceController c(
+        root_.string(), SysfsControllerOptions{.verifyDriverState = true,
+                                               .verifyTimeout = std::chrono::milliseconds{15},
+                                               .verifyPollInterval = std::chrono::milliseconds{3}});
+    auto r = c.setEnabled(dev.string(), false, "");
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, Error::Code::Io);
+    EXPECT_NE(r.error().message.find("still bound to 'virtio-pci'"), std::string::npos);
+
+    auto u = c.unbindDriver(dev.string());
+    ASSERT_FALSE(u.has_value());
+    EXPECT_EQ(u.error().code, Error::Code::Io);
+    EXPECT_NE(u.error().message.find("still bound to 'virtio-pci'"), std::string::npos);
+}
+
+TEST_F(SysfsControllerTest, UnbindVerificationSucceedsWhenKernelRemovesDriverSymlink) {
+    const auto dev = makePciDevice(root_);
+    std::thread kernelSim([dev]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        std::error_code ec;
+        fs::remove(dev / "driver", ec);
+    });
+    SysfsDeviceController c(
+        root_.string(), SysfsControllerOptions{.verifyDriverState = true,
+                                               .verifyTimeout = std::chrono::milliseconds{200},
+                                               .verifyPollInterval = std::chrono::milliseconds{5}});
+    auto r = c.setEnabled(dev.string(), false, "");
+    kernelSim.join();
+    ASSERT_TRUE(r.has_value()) << r.error().message;
+    ASSERT_TRUE(r->has_value());
+    EXPECT_EQ(**r, "virtio-pci");
+}
+
+TEST_F(SysfsControllerTest, BindAndProbeVerificationDetectMissingAndWrongDriver) {
+    const auto dev = makePciDevice(root_);
+    const fs::path otherDrv = root_ / "bus/pci/drivers/other-drv";
+    fs::create_directories(otherDrv);
+    std::ofstream(otherDrv / "bind") << "";
+
+    SysfsDeviceController c(
+        root_.string(), SysfsControllerOptions{.verifyDriverState = true,
+                                               .verifyTimeout = std::chrono::milliseconds{15},
+                                               .verifyPollInterval = std::chrono::milliseconds{3}});
+
+    // Bound to virtio-pci instead of requested other-drv -> Io mismatch.
+    auto wrongDrv = c.bindDriver(dev.string(), "other-drv");
+    ASSERT_FALSE(wrongDrv.has_value());
+    EXPECT_EQ(wrongDrv.error().code, Error::Code::Io);
+    EXPECT_NE(wrongDrv.error().message.find("bound to 'virtio-pci' instead of 'other-drv'"),
+              std::string::npos);
+
+    // Unbound after drivers_probe -> Io no driver bound.
+    fs::remove(dev / "driver");
+    auto noDriver = c.setEnabled(dev.string(), true, "virtio-pci");
+    ASSERT_FALSE(noDriver.has_value());
+    EXPECT_EQ(noDriver.error().code, Error::Code::Io);
+    EXPECT_NE(noDriver.error().message.find("no driver bound"), std::string::npos);
+}
+
+TEST_F(SysfsControllerTest, VerificationReportsNotFoundWhenDeviceDisconnectsMidAction) {
+    const auto dev = makePciDevice(root_);
+    std::thread disconnectSim([dev]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        std::error_code ec;
+        fs::remove_all(dev, ec);
+    });
+    SysfsDeviceController c(
+        root_.string(), SysfsControllerOptions{.verifyDriverState = true,
+                                               .verifyTimeout = std::chrono::milliseconds{200},
+                                               .verifyPollInterval = std::chrono::milliseconds{5}});
+    auto r = c.unbindDriver(dev.string());
+    disconnectSim.join();
+    ASSERT_FALSE(r.has_value());
+    EXPECT_EQ(r.error().code, Error::Code::NotFound);
+    EXPECT_NE(r.error().message.find("disconnected"), std::string::npos);
 }

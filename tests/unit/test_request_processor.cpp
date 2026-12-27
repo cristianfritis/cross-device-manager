@@ -780,3 +780,33 @@ TEST_F(RequestProcessorTest, DegradedStateStoreEnforcesVerbTableBeforeGuardAndPo
     ASSERT_TRUE(storedDiff.has_value()) << storedDiff.error().message;
     EXPECT_FALSE(storedDiff->identical());
 }
+
+TEST_F(RequestProcessorTest, GuardRechecksAfterAuthorizationToCloseHotplugToctouRace) {
+    // Authority callback simulates a mount or keyboard unplug arriving while
+    // the user was answering the Polkit prompt: the first pre-auth probe was
+    // safe, but the post-auth re-probe under applyMutex sees the device now
+    // backing a mounted filesystem.
+    struct MutatingAuthority final : devmgr::daemon::IAuthority {
+        StubProber& prober;
+        std::string targetPath;
+        MutatingAuthority(StubProber& p, std::string path)
+            : prober(p), targetPath(std::move(path)) {}
+        devmgr::core::Result<bool> checkAuthorized(const devmgr::daemon::CallerId&,
+                                                   const std::string&) override {
+            prober.next = devmgr::pal::CriticalityFacts{
+                .mountedStoragePaths = {targetPath + "/host0/block/sdb1"}};
+            return true;
+        }
+    };
+
+    MutatingAuthority auth(prober_, devicePath_);
+    daemon::RequestProcessor p(pal_, prober_, auth, pal_, pal_, *store_, *snapshots_, mutex_,
+                               root_.string());
+
+    auto res = p.setDeviceEnabled(":1.77", devicePath_, false);
+    ASSERT_FALSE(res.has_value());
+    EXPECT_EQ(res.error().code, Error::Code::Conflict);
+    EXPECT_NE(res.error().message.find("mounted filesystem"), std::string::npos);
+    EXPECT_EQ(prober_.probes, 2);
+    EXPECT_TRUE(pal_.setEnabledCalls.empty());
+}

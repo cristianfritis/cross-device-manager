@@ -135,3 +135,78 @@ TEST_F(ProberTest, MissingMountsFileIsAnError) {
     auto facts = LinuxCriticalityProber(root_.string(), (root_ / "nope").string()).probe();
     EXPECT_FALSE(facts.has_value());
 }
+
+TEST_F(ProberTest, CollectsNonRootMountedBlockDevices) {
+    const auto sda1 = addBlock("sda1", "pci0000:00/ata1/host0");
+    const auto sdb1 = addBlock("sdb1", "pci0000:00/usb2/2-1/host3");
+    writeMounts(root_.string() + "/dev/sda1 / ext4 rw 0 0\n" + root_.string() +
+                "/dev/sdb1 /mnt/data ext4 rw 0 0\n");
+    auto facts = prober().probe();
+    ASSERT_TRUE(facts.has_value());
+    ASSERT_EQ(facts->rootBackingPaths.size(), 1u);
+    EXPECT_EQ(facts->rootBackingPaths[0], sda1.string());
+    ASSERT_EQ(facts->mountedStoragePaths.size(), 1u);
+    EXPECT_EQ(facts->mountedStoragePaths[0], sdb1.string());
+    EXPECT_TRUE(facts->incompleteReasons.empty());
+}
+
+TEST_F(ProberTest, UnresolvableRootBlockMountRecordsIncompleteReason) {
+    writeMounts("/dev/does-not-exist-root / ext4 rw 0 0\n");
+    auto facts = prober().probe();
+    ASSERT_TRUE(facts.has_value());
+    EXPECT_TRUE(facts->rootBackingPaths.empty());
+    ASSERT_EQ(facts->incompleteReasons.size(), 1u);
+    EXPECT_NE(facts->incompleteReasons[0].find("cannot resolve /"), std::string::npos);
+}
+
+TEST_F(ProberTest, SlavesSymlinkCycleTerminatesCleanly) {
+    const fs::path dmA = root_ / "devices/virtual/block/dm-0";
+    const fs::path dmB = root_ / "devices/virtual/block/dm-1";
+    fs::create_directories(dmA / "slaves");
+    fs::create_directories(dmB / "slaves");
+    fs::create_directory_symlink(dmA, root_ / "class/block/dm-0");
+    fs::create_directory_symlink(dmB, root_ / "class/block/dm-1");
+    fs::create_directory_symlink(root_ / "class/block/dm-1", dmA / "slaves/dm-1");
+    fs::create_directory_symlink(root_ / "class/block/dm-0", dmB / "slaves/dm-0");
+    std::ofstream(root_ / "dev/dm-0") << "";
+    writeMounts(root_.string() + "/dev/dm-0 / ext4 rw 0 0\n");
+
+    auto facts = prober().probe();
+    ASSERT_TRUE(facts.has_value());
+    EXPECT_TRUE(facts->rootBackingPaths.empty());
+    ASSERT_EQ(facts->incompleteReasons.size(), 1u);
+}
+
+TEST_F(ProberTest, CollectsActiveHardwareNetworkInterfacesOnly) {
+    fs::create_directories(root_ / "class/net");
+    const fs::path nicUpDev = root_ / "devices/pci0000:00/0000:02:00.0";
+    const fs::path nicDownDev = root_ / "devices/pci0000:00/0000:03:00.0";
+    fs::create_directories(nicUpDev);
+    fs::create_directories(nicDownDev);
+
+    // Active hardware NIC -> collected.
+    const fs::path eth0 = root_ / "class/net/eth0";
+    fs::create_directories(eth0);
+    fs::create_directory_symlink(nicUpDev, eth0 / "device");
+    std::ofstream(eth0 / "operstate") << "up\n";
+    std::ofstream(eth0 / "carrier") << "1\n";
+
+    // Down hardware NIC -> ignored.
+    const fs::path eth1 = root_ / "class/net/eth1";
+    fs::create_directories(eth1);
+    fs::create_directory_symlink(nicDownDev, eth1 / "device");
+    std::ofstream(eth1 / "operstate") << "down\n";
+    std::ofstream(eth1 / "carrier") << "0\n";
+
+    // Virtual loopback (no `device` symlink) -> ignored.
+    const fs::path lo = root_ / "class/net/lo";
+    fs::create_directories(lo);
+    std::ofstream(lo / "operstate") << "unknown\n";
+    std::ofstream(lo / "carrier") << "1\n";
+
+    writeMounts("");
+    auto facts = prober().probe();
+    ASSERT_TRUE(facts.has_value());
+    ASSERT_EQ(facts->activeNetworkPaths.size(), 1u);
+    EXPECT_EQ(facts->activeNetworkPaths[0], fs::canonical(nicUpDev).string());
+}

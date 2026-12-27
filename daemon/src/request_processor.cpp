@@ -213,6 +213,17 @@ core::Result<void> RequestProcessor::setDeviceEnabled(const CallerId& caller,
 
     const std::scoped_lock lock(applyMutex_);
     if (auto ok = ensureStateHealthy(); !ok) return ok;
+    // Re-resolve and re-check the criticality guard under the apply mutex
+    // after authorization to close the hotplug/mount TOCTOU window while
+    // waiting on Polkit.
+    canonical = canonicalContained(sysfsPath);
+    if (!canonical) return tl::unexpected(canonical.error());
+    if (!enabled) {
+        auto facts = prober_.probe();
+        if (!facts) return tl::unexpected(facts.error());
+        const auto verdict = services::evaluateDisable(*facts, *canonical);
+        if (!verdict.allowed) return core::makeError(core::Error::Code::Conflict, verdict.reason);
+    }
     if (auto snap = snapshotBefore("SetDeviceEnabled", *canonical); !snap) return snap;
     return enabled ? applyEnable(*canonical) : applyDisable(*canonical);
 }
@@ -261,6 +272,7 @@ core::Result<void> RequestProcessor::unloadModule(const CallerId& caller, const 
     if (auto auth = authorize(caller, kActionManageModules); !auth) return auth;
     const std::scoped_lock lock(applyMutex_);
     if (auto ok = ensureStateHealthy(); !ok) return ok;
+    if (auto guarded = guardModuleUnload(name); !guarded) return guarded;
     if (auto snap = snapshotBefore("UnloadModule", name); !snap) return snap;
     return drivers_.unloadModule(name);
 }
@@ -297,6 +309,15 @@ core::Result<void> RequestProcessor::unbindDriver(const CallerId& caller,
     if (auto auth = authorize(caller, kActionManageDrivers); !auth) return auth;
     const std::scoped_lock lock(applyMutex_);
     if (auto ok = ensureStateHealthy(); !ok) return ok;
+    canonical = canonicalContained(sysfsPath);
+    if (!canonical) return tl::unexpected(canonical.error());
+    {
+        auto recheckFacts = prober_.probe();
+        if (!recheckFacts) return tl::unexpected(recheckFacts.error());
+        const auto recheckVerdict = services::evaluateDisable(*recheckFacts, *canonical);
+        if (!recheckVerdict.allowed)
+            return core::makeError(core::Error::Code::Conflict, recheckVerdict.reason);
+    }
     if (auto snap = snapshotBefore("UnbindDriver", *canonical); !snap) return snap;
     return controller_.unbindDriver(*canonical);  // surgical: no store
 }

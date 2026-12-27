@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -224,7 +225,9 @@ TEST_F(IpcRoundTripTest, DesiredStateSurvivesDaemonRestartAndSweepReapplies) {
 }
 
 TEST_F(IpcRoundTripTest, SurgicalUnbindGoesThroughTheBusAndSkipsTheStore) {
-    // PCI device bound to a driver in the fake tree (Task 3 layout).
+    // PCI device bound to a driver in the fake tree (Task 3 layout). A tiny
+    // watcher mirrors what real sysfs does on write to unbind/bind so devmgrd's
+    // post-write state verification runs end-to-end over the bus.
     const fs::path pci = root_ / "devices/pci0000:00/0000:00:03.0";
     const fs::path drv = root_ / "bus/pci/drivers/virtio-pci";
     fs::create_directories(pci);
@@ -234,14 +237,37 @@ TEST_F(IpcRoundTripTest, SurgicalUnbindGoesThroughTheBusAndSkipsTheStore) {
     std::ofstream(root_ / "bus/pci/drivers_probe") << "";
     fs::create_directory_symlink(drv, pci / "driver");
     fs::create_directory_symlink(root_ / "bus/pci", pci / "subsystem");
+
+    std::atomic<bool> stopWatcher{false};
+    std::thread sysfsWatcher([&]() {
+        bool unboundHandled = false;
+        bool boundHandled = false;
+        while (!stopWatcher.load()) {
+            std::error_code ec;
+            if (!unboundHandled && readFile(drv / "unbind") == "0000:00:03.0") {
+                fs::remove(pci / "driver", ec);
+                unboundHandled = true;
+            }
+            if (unboundHandled && !boundHandled && readFile(drv / "bind") == "0000:00:03.0") {
+                fs::create_directory_symlink(drv, pci / "driver", ec);
+                boundHandled = true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{2});
+        }
+    });
+
     startDaemon("allow-all");
     DbusPrivilegedChannel channel(DbusPrivilegedChannel::Bus::Session);
-    ASSERT_TRUE(channel.unbindDriver(deviceAt(pci.string())).has_value());
+    auto unbindRes = channel.unbindDriver(deviceAt(pci.string()));
+    ASSERT_TRUE(unbindRes.has_value()) << unbindRes.error().message;
     EXPECT_EQ(readFile(drv / "unbind"), "0000:00:03.0");
     auto list = channel.listDisabledDevices();
     ASSERT_TRUE(list.has_value());
     EXPECT_TRUE(list->empty());  // surgical: never persisted
-    ASSERT_TRUE(channel.bindDriver(deviceAt(pci.string()), "virtio-pci").has_value());
+    auto bindRes = channel.bindDriver(deviceAt(pci.string()), "virtio-pci");
+    stopWatcher.store(true);
+    sysfsWatcher.join();
+    ASSERT_TRUE(bindRes.has_value()) << bindRes.error().message;
     EXPECT_EQ(readFile(drv / "bind"), "0000:00:03.0");
 }
 
