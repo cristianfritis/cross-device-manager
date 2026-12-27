@@ -17,6 +17,8 @@ add_library(devmgr_core
     src/device_detail_fields.cpp
     src/device_json.cpp
     src/diagnostics.cpp
+    src/diagnostic_report.cpp
+    src/hardware_history.cpp
     src/kernel_log.cpp
     src/backend_wording.cpp
     src/criticality.cpp

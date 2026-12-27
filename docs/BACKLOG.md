@@ -31,12 +31,12 @@
 
 ### A — Key v1.0 differentiators (pick subset after S)
 
-* ⭐ **Type & physical connection tree views** (`A01`) — cross-platform type vocabulary, physical parent/child navigation, internal/virtual device visibility.
-* ⭐ **Offline diagnostic reports with redaction** (`A02`) — local JSON/Markdown (optional HTML), redact serials/MAC/SSID/UUID/hostname/sensitive paths by default, preview before sharing.
-* ⭐ **Cross-boot hardware history & comparison** (`A03`) — separate schema from restorable daemon snapshots; diff added/removed/changed/unknown hardware, kernel, drivers, firmware.
-* ⭐ **Identify available, unbound, or broken drivers** (`A08`) — local candidates via libkmod/modalias, builtin detection, dependencies, missing-firmware evidence (complements S05 `diag-hardware`).
-* ⭐ **Expanded read-only CLI** (`A12`) — modules, updates/status, events, and diagnostic reports with stable exit codes and JSON output.
-* **Optional passive hardware readers** (`A04`–`A07`) — SMART/NVMe health (no wake/selftests), `hwmon` (sensors), USB4/Thunderbolt/Type-C, and power/wakeup/rfkill read-only state.
+* ⭐ **Type & physical connection tree views** (`A01`) — **Done**: cross-platform type vocabulary (`DeviceCategory`), physical parent/child Connection tree with ancestor preservation on filter and sysfs prefix fallback across GUI, TUI, and CLI (`--view type|connection`).
+* ⭐ **Offline diagnostic reports with redaction** (`A02`) — **Done**: pure redaction & report generator (`core/diagnostic_report.hpp`) + `devmgr report [--format markdown|json] [--output <path>] [--no-redact]`, redacting serials, MACs, UUIDs, WWNs, and home paths by default.
+* ⭐ **Cross-boot hardware history & comparison** (`A03`) — **Done**: unprivileged hardware observation store (`core/hardware_history.hpp`, separate from `/var/lib/devmgrd/snapshots/`) + `devmgr history capture|list|diff` comparing kernel, driver, PCIe, and device additions/removals across reboots.
+* ⭐ **Identify available, unbound, or broken drivers** (`A08`) — **Done**: complements S05 (`diag-hardware`) with `devmgr devices drivers [--issues-only] [--json]` and `devmgr doctor` unbound-module summary.
+* ⭐ **Expanded read-only CLI** (`A12`) — **Done**: `devmgr modules list|show`, `devmgr updates list`, `devmgr report`, `devmgr history`, `devmgr devices drivers`, and `devmgr doctor` with stable exit codes and JSON output.
+* **Optional passive hardware readers** (`A04`–`A07`) — Deferred post-v1.0: SMART/NVMe health (no wake/selftests), `hwmon` (sensors), USB4/Thunderbolt/Type-C, and power/wakeup/rfkill read-only state.
 
 ### B — Target for v1.1
 
@@ -71,4 +71,4 @@
 6. ~~**S04**~~ — Canonical topology, dedup & hotplug hardening
 7. ~~**S07**~~ — Diagnostic/rescue CLI (`doctor`, capabilities, offline inventory parity)
 8. ~~**S08**~~ — Packaging, signing, compatibility & upgrade verification
-9. Selected **Tier A** differentiators (`A01`, `A02`, `A03`, `A08`, `A12`)
+9. ~~Selected **Tier A** differentiators (`A01`, `A02`, `A03`, `A08`, `A12`)~~ — Done!

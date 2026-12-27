@@ -1,3 +1,5 @@
+#include <ctime>
+#include <filesystem>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -1307,4 +1309,114 @@ TEST(CliDoctor, ReportsHealthyAndDegradedStatesWithoutRequiringDaemon) {
         EXPECT_EQ(code, cli::kFailed);
         EXPECT_NE(out.str().find("sysfs unreadable"), std::string::npos);
     }
+}
+
+TEST(CliExpandedTierA, ReportHistoryDriversModulesAndUpdatesWorkOffline) {
+    struct StubDrivers final : devmgr::pal::IDriverManager {
+        devmgr::core::Result<std::vector<devmgr::core::Driver>> driversFor(
+            const devmgr::core::Device&) override {
+            return std::vector<devmgr::core::Driver>{};
+        }
+        devmgr::core::Result<void> loadModule(const std::string&) override { return {}; }
+        devmgr::core::Result<void> unloadModule(const std::string&) override { return {}; }
+        devmgr::core::Result<std::vector<devmgr::core::LoadedModule>> listLoadedModules() override {
+            devmgr::core::LoadedModule m;
+            m.name = "amdgpu";
+            m.sizeBytes = 1024;
+            m.refCount = 2;
+            return std::vector<devmgr::core::LoadedModule>{m};
+        }
+        devmgr::core::Result<devmgr::core::Driver> moduleInfo(const std::string& name) override {
+            devmgr::core::Driver d;
+            d.name = name;
+            d.version = "6.12";
+            d.loaded = true;
+            d.isSigned = true;
+            d.signer = "Build key";
+            return d;
+        }
+        devmgr::core::Result<devmgr::core::ModprobeInfo> modprobeInfo(const std::string&) override {
+            return devmgr::core::ModprobeInfo{};
+        }
+        devmgr::core::Result<std::vector<std::string>> devicesUsingModule(
+            const std::string&) override {
+            return std::vector<std::string>{};
+        }
+    };
+
+    CountingChannel ch;
+    FakeEnumerator enumerator;
+    devmgr::core::Device d = mouse();
+    d.serial = "SENSITIVE-999";
+    d.aliasModules = std::vector<std::string>{"usbhid"};
+    enumerator.devices = {d};
+    StubDrivers drivers;
+
+    const cli::Context ctx{.channel = ch,
+                           .enumerator = enumerator,
+                           .capabilities = {.deviceEnumeration = true, .driverManagement = true},
+                           .drivers = drivers};
+
+    // A02: report redacts serial by default.
+    {
+        std::ostringstream out, err;
+        EXPECT_EQ(cli::run(ctx, {"report", "--format", "json"}, out, err), cli::kOk) << err.str();
+        const auto parsed = nlohmann::json::parse(out.str());
+        EXPECT_TRUE(parsed["redacted"].get<bool>());
+        EXPECT_EQ(parsed["devices"][0]["serial"], "[REDACTED:serial]");
+    }
+
+    // A08: devices drivers --issues-only flags unbound device with candidate module.
+    {
+        std::ostringstream out, err;
+        EXPECT_EQ(cli::run(ctx, {"devices", "drivers", "--issues-only", "--json"}, out, err),
+                  cli::kOk);
+        const auto parsed = nlohmann::json::parse(out.str());
+        ASSERT_EQ(parsed.size(), 1U);
+        EXPECT_EQ(parsed[0]["driver_state"], "unbound-module-available");
+    }
+
+    // A12: modules list / show work offline without channel.
+    {
+        std::ostringstream out, err;
+        EXPECT_EQ(cli::run(ctx, {"modules", "list", "--json"}, out, err), cli::kOk);
+        const auto parsed = nlohmann::json::parse(out.str());
+        ASSERT_EQ(parsed.size(), 1U);
+        EXPECT_EQ(parsed[0]["name"], "amdgpu");
+
+        std::ostringstream out2, err2;
+        EXPECT_EQ(cli::run(ctx, {"modules", "show", "amdgpu"}, out2, err2), cli::kOk);
+        EXPECT_NE(out2.str().find("Signer:      Build key"), std::string::npos);
+    }
+
+    // A03: history capture + list + diff against live hardware.
+    {
+        const std::string storeDir = "/tmp/devmgr-cli-hist-" +
+                                     std::to_string(static_cast<unsigned long>(std::time(nullptr)));
+        std::ostringstream out1, err1;
+        EXPECT_EQ(cli::run(ctx, {"history", "capture", "--store", storeDir}, out1, err1), cli::kOk)
+            << err1.str();
+
+        std::ostringstream out2, err2;
+        EXPECT_EQ(cli::run(ctx, {"history", "list", "--store", storeDir, "--json"}, out2, err2),
+                  cli::kOk);
+        EXPECT_EQ(nlohmann::json::parse(out2.str()).size(), 1U);
+
+        enumerator.devices[0].boundDriver = "usbhid";
+        std::ostringstream out3, err3;
+        EXPECT_EQ(cli::run(ctx, {"history", "diff", "--store", storeDir}, out3, err3), cli::kOk)
+            << err3.str();
+        EXPECT_NE(out3.str().find("driver: (none) -> usbhid"), std::string::npos);
+        std::error_code ec;
+        std::filesystem::remove_all(storeDir, ec);
+    }
+
+    // A12: updates list with no providers emits [].
+    {
+        std::ostringstream out, err;
+        EXPECT_EQ(cli::run(ctx, {"updates", "list", "--json"}, out, err), cli::kOk);
+        EXPECT_EQ(out.str(), "[]\n");
+    }
+
+    EXPECT_EQ(ch.calls, 0);
 }

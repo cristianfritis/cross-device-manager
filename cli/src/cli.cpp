@@ -5,7 +5,10 @@
 #include <cctype>
 #include <charconv>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -19,7 +22,9 @@
 #include "devmgr/core/device_grouping.hpp"
 #include "devmgr/core/device_json.hpp"
 #include "devmgr/core/device_presentation.hpp"
+#include "devmgr/core/diagnostic_report.hpp"
 #include "devmgr/core/diagnostics.hpp"
+#include "devmgr/core/hardware_history.hpp"
 #include "devmgr/core/kernel_log.hpp"
 #include "devmgr/core/models.hpp"
 #include "devmgr/core/snapshot_history.hpp"
@@ -50,7 +55,9 @@ constexpr const char* kInventoryUsageText =
     "  list [--filter <text>] [--view bus|type|connection|driver] [--json]\n"
     "                             list present devices (flat by default; --view groups by bus,\n"
     "                             type, connection, or driver; --json emits an array or groups)\n"
-    "  show <id> [--json]         show one device's full record\n";
+    "  show <id> [--json]         show one device's full record\n"
+    "  drivers [--issues-only] [--json]\n"
+    "                             audit bound, unbound, candidate, and problem drivers\n";
 
 constexpr const char* kKernelLogUsageText =
     "  log <id> [--limit N] [--after SEQ] [--json]\n"
@@ -68,7 +75,11 @@ constexpr const char* kUsageText =
     "  delete <id>                delete a snapshot (id may be any unique prefix)\n"
     "\n"
     "       devmgr doctor [--json]              (diagnostic & rescue check; works without GUI or "
-    "daemon)\n";
+    "daemon)\n"
+    "       devmgr report [--format markdown|json] [--output <path>] [--no-redact]\n"
+    "       devmgr history capture|list|diff [--store <dir>] [--json]\n"
+    "       devmgr modules list|show ...        (read-only loaded modules & info)\n"
+    "       devmgr updates list [--json]        (read-only firmware & DKMS status)\n";
 
 // Scoped usage: a user who typed `snapshot` and got the arguments wrong is
 // asking about snapshots, so the snapshot table is the answer.
@@ -984,17 +995,583 @@ int doDoctor(const Context& context, const std::vector<std::string>& rest, std::
     return localFailure ? kFailed : kOk;
 }
 
+std::string currentUtcIso8601() {
+    const std::time_t now = std::time(nullptr);
+    std::tm utc{};
+#ifdef _WIN32
+    if (gmtime_s(&utc, &now) != 0) return {};
+#else
+    if (gmtime_r(&now, &utc) == nullptr) return {};
+#endif
+    std::array<char, 32> buf{};
+    if (std::strftime(buf.data(), buf.size(), "%Y-%m-%dT%H:%M:%SZ", &utc) == 0) return {};
+    return {buf.data()};
+}
+
+std::string currentObservationId() {
+    const std::time_t now = std::time(nullptr);
+    std::tm utc{};
+#ifdef _WIN32
+    if (gmtime_s(&utc, &now) != 0) return "hw-unknown";
+#else
+    if (gmtime_r(&now, &utc) == nullptr) return "hw-unknown";
+#endif
+    std::array<char, 32> buf{};
+    if (std::strftime(buf.data(), buf.size(), "hw-%Y%m%d-%H%M%S", &utc) == 0) return "hw-unknown";
+    return {buf.data()};
+}
+
+std::string readLinuxBootId() {
+#ifndef _WIN32
+    std::ifstream in("/proc/sys/kernel/random/boot_id");
+    std::string line;
+    if (std::getline(in, line)) return line;
+#endif
+    return {};
+}
+
+std::filesystem::path defaultHistoryStoreDir() {
+    if (const char* xdg = std::getenv("XDG_STATE_HOME"); xdg != nullptr && xdg[0] != '\0') {
+        return std::filesystem::path(xdg) / "devmgr" / "hardware-history";
+    }
+    if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+        return std::filesystem::path(home) / ".local" / "state" / "devmgr" / "hardware-history";
+    }
+    return std::filesystem::temp_directory_path() / "devmgr-hardware-history";
+}
+
+// A08: Focused read-only driver audit across present devices.
+int doDevicesDrivers(const Context& context, const std::vector<std::string>& rest,
+                     std::ostream& out, std::ostream& err) {
+    bool json = false;
+    bool issuesOnly = false;
+    for (const auto& a : rest) {
+        if (a == "--json") {
+            json = true;
+        } else if (a == "--issues-only") {
+            issuesOnly = true;
+        } else {
+            err << "devmgr: unexpected argument '" << a << "'\n";
+            return kUsage;
+        }
+    }
+    auto devices = context.enumerator.enumerate();
+    if (!devices) return reportEnumerationFailure(err, devices.error());
+
+    auto arr = nlohmann::ordered_json::array();
+    std::size_t shown = 0;
+    for (const auto& d : *devices) {
+        const auto badge = core::judgeDriverBadge(d, d.status == core::DeviceStatus::Disabled
+                                                         ? core::DisabledLookupState::Disabled
+                                                         : core::DisabledLookupState::NotDisabled);
+        const bool hasIssue = d.problem.has_value() || d.status == core::DeviceStatus::Error ||
+                              badge == core::DriverDiagnosticBadge::NotBoundModuleAvailable ||
+                              badge == core::DriverDiagnosticBadge::NoDriverInKernel;
+        if (issuesOnly && !hasIssue) continue;
+
+        const std::string state = [&] {
+            if (d.problem) return std::string("problem");
+            if (d.status == core::DeviceStatus::Disabled) return std::string("disabled");
+            if (d.boundDriver && !d.boundDriver->empty()) return std::string("bound");
+            if (badge == core::DriverDiagnosticBadge::NotBoundModuleAvailable)
+                return std::string("unbound-module-available");
+            if (badge == core::DriverDiagnosticBadge::NoDriverInKernel)
+                return std::string("unbound-no-driver");
+            return std::string("unbound-expected");
+        }();
+        ++shown;
+        if (json) {
+            nlohmann::ordered_json row{{"id", d.id.value},
+                                       {"name", core::displayDeviceName(d)},
+                                       {"bus", core::to_string(d.bus)},
+                                       {"driver_state", state}};
+            if (d.boundDriver && !d.boundDriver->empty()) row["bound_driver"] = *d.boundDriver;
+            if (d.aliasModules && !d.aliasModules->empty())
+                row["candidate_modules"] = *d.aliasModules;
+            if (d.problem) row["problem"] = d.problem->summary;
+            arr.push_back(std::move(row));
+        } else {
+            out << d.id.value << "  [" << state << "]  " << core::displayDeviceName(d);
+            if (d.boundDriver && !d.boundDriver->empty()) {
+                out << "  driver=" << *d.boundDriver;
+            } else if (d.aliasModules && !d.aliasModules->empty()) {
+                out << "  candidates=";
+                for (std::size_t i = 0; i < d.aliasModules->size(); ++i) {
+                    if (i > 0) out << ",";
+                    out << (*d.aliasModules)[i];
+                }
+            }
+            if (d.problem) out << "  (" << d.problem->summary << ")";
+            out << "\n";
+        }
+    }
+    if (json) {
+        out << arr.dump(2) << "\n";
+    } else if (shown == 0) {
+        out << (issuesOnly ? "(no driver issues detected)\n" : "(no devices)\n");
+    }
+    return kOk;
+}
+
+// A02: Offline redacted diagnostic report (Markdown or JSON).
+int doReport(const Context& context, const std::vector<std::string>& rest, std::ostream& out,
+             std::ostream& err) {
+    std::string format = "markdown";
+    std::optional<std::string> outputPath;
+    bool redact = true;
+    for (std::size_t i = 0; i < rest.size(); ++i) {
+        const std::string& a = rest[i];
+        if (a == "--format") {
+            if (i + 1 >= rest.size()) {
+                err << "devmgr: --format needs markdown|json\n";
+                return kUsage;
+            }
+            format = rest[++i];
+            if (format != "markdown" && format != "json") {
+                err << "devmgr: unknown report format '" << format << "' (want markdown|json)\n";
+                return kUsage;
+            }
+        } else if (a == "--output" || a == "-o") {
+            if (i + 1 >= rest.size()) {
+                err << "devmgr: --output needs a file path\n";
+                return kUsage;
+            }
+            outputPath = rest[++i];
+        } else if (a == "--no-redact") {
+            redact = false;
+        } else {
+            err << "devmgr: unexpected argument '" << a << "'\n";
+            return kUsage;
+        }
+    }
+
+    core::DiagnosticReportInput input;
+    input.appVersion = core::versionLine("devmgr");
+    input.generatedAtUtc = currentUtcIso8601();
+    if (context.capabilities.systemInfo) {
+        if (auto info = context.systemInfo.query()) {
+            input.system = core::DiagnosticReportSystem{.osVersion = info->osVersion,
+                                                        .kernelVersion = info->kernelVersion,
+                                                        .secureBoot = info->secureBoot,
+                                                        .lockdownMode = info->lockdownMode,
+                                                        .rebootPending = info->rebootPending};
+        }
+    }
+    if (context.capabilities.deviceEnumeration) {
+        if (auto devices = context.enumerator.enumerate()) {
+            input.devices = std::move(*devices);
+        } else {
+            return reportEnumerationFailure(err, devices.error());
+        }
+    }
+    if (context.capabilities.driverManagement) {
+        if (auto mods = context.drivers.listLoadedModules()) input.modules = std::move(*mods);
+    }
+    for (pal::IUpdateProvider* provider : context.updateProviders) {
+        if (provider == nullptr) continue;
+        const auto avail = provider->availability();
+        std::size_t count = 0;
+        if (avail.available) {
+            if (auto cands = provider->enumerate()) count = cands->size();
+        }
+        input.updateProviders.push_back(
+            core::DiagnosticReportProvider{.id = provider->providerId(),
+                                           .available = avail.available,
+                                           .version = avail.version,
+                                           .reason = avail.error ? avail.error->message : "",
+                                           .candidateCount = count});
+    }
+
+    const auto prepared = core::prepareDiagnosticReport(input, {.redactSensitive = redact});
+    const std::string rendered = format == "json"
+                                     ? core::renderDiagnosticReportJson(prepared, redact) + "\n"
+                                     : core::renderDiagnosticReportMarkdown(prepared, redact);
+
+    if (outputPath) {
+        std::ofstream file(*outputPath, std::ios::binary | std::ios::trunc);
+        if (!file) {
+            err << "devmgr: cannot write report to '" << *outputPath << "'\n";
+            return kFailed;
+        }
+        file << rendered;
+        if (!file) {
+            err << "devmgr: write failed for '" << *outputPath << "'\n";
+            return kFailed;
+        }
+        out << "Report written to " << *outputPath
+            << (redact ? " (redacted)\n" : " (unredacted)\n");
+        return kOk;
+    }
+    out << rendered;
+    return kOk;
+}
+
+// A03: Cross-boot hardware history (capture | list | diff).
+int runHistory(const Context& context, const std::vector<std::string>& args, std::ostream& out,
+               std::ostream& err) {
+    if (args.empty()) {
+        err << "devmgr: history needs a command (capture|list|diff)\n";
+        return kUsage;
+    }
+    const std::string& verb = args.front();
+    std::filesystem::path storeDir = defaultHistoryStoreDir();
+    bool json = false;
+    std::vector<std::string> pos;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        if (args[i] == "--json") {
+            json = true;
+        } else if (args[i] == "--store") {
+            if (i + 1 >= args.size()) {
+                err << "devmgr: --store needs a directory path\n";
+                return kUsage;
+            }
+            storeDir = args[++i];
+        } else if (args[i].starts_with("--")) {
+            err << "devmgr: unexpected argument '" << args[i] << "'\n";
+            return kUsage;
+        } else {
+            pos.push_back(args[i]);
+        }
+    }
+
+    auto captureLive = [&](std::string obsId) -> core::Result<core::HardwareObservation> {
+        if (!context.capabilities.deviceEnumeration) {
+            return core::makeError(core::Error::Code::Unsupported,
+                                   "device enumeration is not available on this platform");
+        }
+        auto devices = context.enumerator.enumerate();
+        if (!devices) return tl::unexpected(devices.error());
+        std::string osVer;
+        std::string kernVer;
+        if (context.capabilities.systemInfo) {
+            if (auto info = context.systemInfo.query()) {
+                osVer = info->osVersion;
+                kernVer = info->kernelVersion;
+            }
+        }
+        std::size_t modCount = 0;
+        if (context.capabilities.driverManagement) {
+            if (auto mods = context.drivers.listLoadedModules()) modCount = mods->size();
+        }
+        return core::buildHardwareObservation(std::move(obsId), currentUtcIso8601(),
+                                              readLinuxBootId(), std::move(osVer),
+                                              std::move(kernVer), *devices, modCount);
+    };
+
+    if (verb == "capture") {
+        if (!pos.empty()) {
+            err << "devmgr: unexpected argument '" << pos.front() << "'\n";
+            return kUsage;
+        }
+        auto obs = captureLive(currentObservationId());
+        if (!obs) return reportError(err, obs.error());
+        auto saved = core::saveHardwareObservation(storeDir, *obs);
+        if (!saved) return reportError(err, saved.error());
+        if (json) {
+            out << core::hardwareObservationToJson(*obs) << "\n";
+        } else {
+            out << obs->id << "  (" << obs->devices.size() << " devices, kernel "
+                << (obs->kernelVersion.empty() ? "unknown" : obs->kernelVersion) << ")\n";
+        }
+        return kOk;
+    }
+
+    if (verb == "list") {
+        if (!pos.empty()) {
+            err << "devmgr: unexpected argument '" << pos.front() << "'\n";
+            return kUsage;
+        }
+        auto all = core::listHardwareObservations(storeDir);
+        if (!all) return reportError(err, all.error());
+        if (json) {
+            auto arr = nlohmann::ordered_json::array();
+            for (const auto& o : *all) {
+                arr.push_back(nlohmann::ordered_json{{"id", o.id},
+                                                     {"captured_at_utc", o.capturedAtUtc},
+                                                     {"boot_id", o.bootId},
+                                                     {"kernel_version", o.kernelVersion},
+                                                     {"device_count", o.devices.size()}});
+            }
+            out << arr.dump(2) << "\n";
+            return kOk;
+        }
+        if (all->empty()) {
+            out << "(no hardware observations captured yet)\n";
+            return kOk;
+        }
+        for (const auto& o : *all) {
+            out << o.id << "  " << o.capturedAtUtc << "  kernel=" << o.kernelVersion
+                << "  devices=" << o.devices.size() << "\n";
+        }
+        return kOk;
+    }
+
+    if (verb == "diff") {
+        if (pos.size() > 2) {
+            err << "usage: devmgr history diff [<older> [<newer>]] [--store <dir>] [--json]\n";
+            return kUsage;
+        }
+        auto all = core::listHardwareObservations(storeDir);
+        if (!all) return reportError(err, all.error());
+        if (all->empty()) {
+            err << "devmgr: no hardware observations in " << storeDir.string() << "\n";
+            return kNotFound;
+        }
+        auto findByPrefix =
+            [&](const std::string& prefix) -> std::optional<core::HardwareObservation> {
+            std::vector<const core::HardwareObservation*> hits;
+            for (const auto& o : *all) {
+                if (o.id.starts_with(prefix)) hits.push_back(&o);
+            }
+            if (hits.size() == 1) return *hits.front();
+            return std::nullopt;
+        };
+
+        core::HardwareObservation older;
+        if (pos.empty()) {
+            older = all->back();
+        } else {
+            auto found = findByPrefix(pos[0]);
+            if (!found) {
+                err << "devmgr: no unique observation matches '" << pos[0] << "'\n";
+                return kNotFound;
+            }
+            older = std::move(*found);
+        }
+
+        core::HardwareObservation newer;
+        if (pos.size() == 2) {
+            auto found = findByPrefix(pos[1]);
+            if (!found) {
+                err << "devmgr: no unique observation matches '" << pos[1] << "'\n";
+                return kNotFound;
+            }
+            newer = std::move(*found);
+        } else {
+            auto live = captureLive("live");
+            if (!live) return reportError(err, live.error());
+            newer = std::move(*live);
+        }
+
+        const auto diff = core::diffHardwareObservations(older, newer);
+        if (json) {
+            out << core::hardwareDiffToJson(diff) << "\n";
+        } else {
+            out << core::formatHardwareDiffText(diff);
+        }
+        return kOk;
+    }
+
+    err << "devmgr: unknown history command '" << verb << "' (want capture|list|diff)\n";
+    return kUsage;
+}
+
+// A12: Read-only kernel modules CLI (list | show).
+int runModules(const Context& context, const std::vector<std::string>& args, std::ostream& out,
+               std::ostream& err) {
+    if (!context.capabilities.driverManagement) {
+        err << "devmgr: kernel module inspection is not available on this platform\n";
+        return kFailed;
+    }
+    if (args.empty()) {
+        err << "devmgr: modules needs a command (list|show)\n";
+        return kUsage;
+    }
+    const std::string& verb = args.front();
+    const std::vector<std::string> rest(args.begin() + 1, args.end());
+
+    if (verb == "list") {
+        bool json = false;
+        std::string filter;
+        for (std::size_t i = 0; i < rest.size(); ++i) {
+            if (rest[i] == "--json") {
+                json = true;
+            } else if (rest[i] == "--filter") {
+                if (i + 1 >= rest.size()) {
+                    err << "devmgr: --filter needs a value\n";
+                    return kUsage;
+                }
+                filter = rest[++i];
+            } else {
+                err << "devmgr: unexpected argument '" << rest[i] << "'\n";
+                return kUsage;
+            }
+        }
+        auto mods = context.drivers.listLoadedModules();
+        if (!mods) return reportError(err, mods.error());
+        std::string needle = filter;
+        for (char& c : needle) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+        auto arr = nlohmann::ordered_json::array();
+        std::size_t shown = 0;
+        for (const auto& m : *mods) {
+            if (!needle.empty()) {
+                std::string low = m.name;
+                for (char& c : low)
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (low.find(needle) == std::string::npos) continue;
+            }
+            ++shown;
+            if (json) {
+                arr.push_back(nlohmann::ordered_json{{"name", m.name},
+                                                     {"size_bytes", m.sizeBytes},
+                                                     {"ref_count", m.refCount},
+                                                     {"holders", m.holders}});
+            } else {
+                out << m.name << "  size=" << m.sizeBytes << "  ref=" << m.refCount;
+                if (!m.holders.empty()) {
+                    out << "  used_by=";
+                    for (std::size_t i = 0; i < m.holders.size(); ++i) {
+                        if (i > 0) out << ",";
+                        out << m.holders[i];
+                    }
+                }
+                out << "\n";
+            }
+        }
+        if (json) {
+            out << arr.dump(2) << "\n";
+        } else if (shown == 0) {
+            out << "(no matching modules)\n";
+        }
+        return kOk;
+    }
+
+    if (verb == "show") {
+        bool json = false;
+        std::optional<std::string> name;
+        for (const auto& a : rest) {
+            if (a == "--json") {
+                json = true;
+            } else if (!name && !a.starts_with("--")) {
+                name = a;
+            } else {
+                err << "devmgr: unexpected argument '" << a << "'\n";
+                return kUsage;
+            }
+        }
+        if (!name) {
+            err << "devmgr: modules show needs a module name\n";
+            return kUsage;
+        }
+        auto info = context.drivers.moduleInfo(*name);
+        if (!info) return reportError(err, info.error());
+        if (json) {
+            nlohmann::ordered_json j{{"name", info->name},
+                                     {"kind", core::to_string(info->kind)},
+                                     {"version", info->version},
+                                     {"path", info->path},
+                                     {"loaded", info->loaded},
+                                     {"is_signed", info->isSigned},
+                                     {"dependencies", info->dependencies}};
+            if (info->signer && !info->signer->empty()) j["signer"] = *info->signer;
+            out << j.dump(2) << "\n";
+        } else {
+            out << "Name:        " << info->name << "\n";
+            out << "Kind:        " << core::to_string(info->kind) << "\n";
+            if (!info->version.empty()) out << "Version:     " << info->version << "\n";
+            if (!info->path.empty()) out << "Path:        " << info->path << "\n";
+            out << "Loaded:      " << (info->loaded ? "yes" : "no") << "\n";
+            out << "Signed:      " << (info->isSigned ? "yes" : "no") << "\n";
+            if (info->signer && !info->signer->empty())
+                out << "Signer:      " << *info->signer << "\n";
+            if (!info->dependencies.empty()) {
+                out << "Depends:     ";
+                for (std::size_t i = 0; i < info->dependencies.size(); ++i) {
+                    if (i > 0) out << ", ";
+                    out << info->dependencies[i];
+                }
+                out << "\n";
+            }
+        }
+        return kOk;
+    }
+
+    err << "devmgr: unknown modules command '" << verb << "' (want list|show)\n";
+    return kUsage;
+}
+
+// A12: Read-only updates / firmware / DKMS CLI (list).
+int runUpdates(const Context& context, const std::vector<std::string>& args, std::ostream& out,
+               std::ostream& err) {
+    if (args.empty() || args.front() != "list") {
+        err << "devmgr: updates needs 'list [--json]'\n";
+        return kUsage;
+    }
+    bool json = false;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        if (args[i] == "--json") {
+            json = true;
+        } else {
+            err << "devmgr: unexpected argument '" << args[i] << "'\n";
+            return kUsage;
+        }
+    }
+    if (context.updateProviders.empty()) {
+        if (json) {
+            out << "[]\n";
+        } else {
+            out << "(no update providers available on this platform)\n";
+        }
+        return kOk;
+    }
+    auto root = nlohmann::ordered_json::array();
+    for (pal::IUpdateProvider* provider : context.updateProviders) {
+        if (provider == nullptr) continue;
+        const auto avail = provider->availability();
+        nlohmann::ordered_json pj{{"provider", provider->providerId()},
+                                  {"available", avail.available}};
+        if (avail.version && !avail.version->empty()) pj["version"] = *avail.version;
+        if (avail.error && !avail.error->message.empty()) pj["error"] = avail.error->message;
+        auto candsJson = nlohmann::ordered_json::array();
+        if (avail.available) {
+            if (auto cands = provider->enumerate()) {
+                for (const auto& c : *cands) {
+                    nlohmann::ordered_json cj{{"id", c.id},
+                                              {"name", c.displayName},
+                                              {"current_version", c.currentVersion}};
+                    if (c.candidateVersion) cj["candidate_version"] = *c.candidateVersion;
+                    candsJson.push_back(std::move(cj));
+                }
+            }
+        }
+        pj["candidates"] = std::move(candsJson);
+        root.push_back(std::move(pj));
+    }
+    if (json) {
+        out << root.dump(2) << "\n";
+        return kOk;
+    }
+    for (const auto& pj : root) {
+        out << "[" << pj["provider"].get<std::string>() << "] "
+            << (pj["available"].get<bool>() ? "available" : "unavailable");
+        if (pj.contains("error")) out << " (" << pj["error"].get<std::string>() << ")";
+        out << "\n";
+        for (const auto& c : pj["candidates"]) {
+            out << "  " << c["name"].get<std::string>() << "  "
+                << c["current_version"].get<std::string>();
+            if (c.contains("candidate_version")) {
+                out << " -> " << c["candidate_version"].get<std::string>();
+            }
+            out << "\n";
+        }
+    }
+    return kOk;
+}
+
 int runDevices(const Context& context, const std::vector<std::string>& args, std::ostream& out,
                std::ostream& err) {
     if (args.empty()) {
-        err << (context.capabilities.kernelLog ? "devmgr: devices needs a command (list|show|log)\n"
-                                               : "devmgr: devices needs a command (list|show)\n");
+        err << (context.capabilities.kernelLog
+                    ? "devmgr: devices needs a command (list|show|drivers|log)\n"
+                    : "devmgr: devices needs a command (list|show|drivers)\n");
         return kUsage;
     }
     const std::string& verb = args.front();
     const std::vector<std::string> rest(args.begin() + 1, args.end());
     if (verb == "list") return doDevicesList(context.enumerator, rest, out, err);
     if (verb == "show") return doDevicesShow(context.enumerator, rest, out, err);
+    if (verb == "drivers") return doDevicesDrivers(context, rest, out, err);
     if (verb == "log") return doDevicesLog(context, rest, out, err);
     err << "devmgr: unknown devices command '" << verb << "'\n";
     return kUsage;
@@ -1035,6 +1612,10 @@ int run(const Context& context, const std::vector<std::string>& args, std::ostre
     // paths make no connection attempt of any kind (task 6.2).
     if (family == "snapshot") return runSnapshot(context.channel, rest, out, err);
     if (family == "doctor") return doDoctor(context, rest, out, err);
+    if (family == "report") return doReport(context, rest, out, err);
+    if (family == "history") return runHistory(context, rest, out, err);
+    if (family == "modules") return runModules(context, rest, out, err);
+    if (family == "updates") return runUpdates(context, rest, out, err);
     if (family == "devices" && inventory) return runDevices(context, rest, out, err);
     if (family == "devices") {
         // The platform has no enumerator, so this verb cannot exist here. Said

@@ -12,6 +12,8 @@ add_executable(devmgr_tests
     unit/test_device_grouping.cpp
     unit/test_device_detail_fields.cpp
     unit/test_diagnostics.cpp
+    unit/test_diagnostic_report.cpp
+    unit/test_hardware_history.cpp
     unit/test_kernel_log.cpp
     unit/test_backend_wording.cpp
     unit/test_backend_parity.cpp
