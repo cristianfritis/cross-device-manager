@@ -6,6 +6,7 @@
 #include <utility>
 
 #include <nlohmann/json.hpp>
+#include <spdlog/spdlog.h>
 
 #include "devmgr/daemon/atomic_file.hpp"
 #include "devmgr/daemon/entry_json.hpp"
@@ -40,6 +41,10 @@ core::Result<void> stateLoadError(const fs::path& file, const std::string& reaso
                            "cannot load " + escapeForMessage(file.string()) + ": " + reason);
 }
 
+bool isStateTempFile(std::string_view name) {
+    return name == "state.json.tmp";
+}
+
 }  // namespace
 
 StateStore::StateStore(std::string dirPath) : dir_(std::move(dirPath)) {}
@@ -48,6 +53,10 @@ core::Result<void> StateStore::load() {
     const std::scoped_lock<std::mutex> lock(mutex_);
     entries_.clear();
     degradedReason_.reset();
+    for (const auto& removed : cleanupTempFiles(dir_, isStateTempFile)) {
+        spdlog::info("removed stale temp file {}/{}", escapeForMessage(dir_),
+                     escapeForMessage(removed));
+    }
     auto fail = [&](core::Error err) -> core::Result<void> {
         degradedReason_ = err.message;
         return tl::unexpected(std::move(err));

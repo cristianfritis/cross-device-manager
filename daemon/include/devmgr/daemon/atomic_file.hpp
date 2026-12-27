@@ -70,6 +70,13 @@ core::Result<void> syncFileAndDir(const std::filesystem::path& dir, const std::s
 core::Result<std::string> quarantineFile(const std::filesystem::path& dir,
                                          const std::string& fileName);
 
+// Best-effort removal of leftover regular temporary files inside `dir` whose
+// filenames satisfy `matches`. Uses lstat() so directories and symlinks are
+// never removed or followed, ignores absent/unreadable directories, and
+// returns the names of files removed (sorted).
+std::vector<std::string> cleanupTempFiles(const std::filesystem::path& dir,
+                                          bool (*matches)(std::string_view));
+
 // Strict RFC 3629 UTF-8 validator (NUL is valid; overlongs, surrogates, and
 // codepoints above U+10FFFF are rejected).
 bool isValidUtf8(std::string_view text);

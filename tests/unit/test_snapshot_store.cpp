@@ -591,3 +591,61 @@ TEST_F(JsonSnapshotStoreTest, ProtectedIdSurvivesPruningAtTwentyOneAutos) {
     EXPECT_TRUE(fs::exists(dir_ / (oldest + ".json")));
     EXPECT_FALSE(fs::exists(dir_ / (ids[1] + ".json")));
 }
+
+// Finding M1: an off-chain SnapshotRestore safety snapshot created recently
+// must survive pruning after HEAD moves back onto an older chain and another
+// auto snapshot is written; the oldest on-chain auto is pruned instead.
+TEST_F(JsonSnapshotStoreTest, OffChainSafetySnapshotSurvivesPruningAfterLaterVerbs) {
+    auto s = store();
+    std::vector<std::string> chainIds;
+    for (int i = 1; i <= 19; ++i) {
+        auto id = s.put(payloadWith("A-" + std::to_string(i)), SnapshotTrigger::Auto,
+                        {"SetDeviceEnabled", "d"}, 1000 + i);
+        ASSERT_TRUE(id.has_value());
+        chainIds.push_back(*id);
+    }
+
+    // Restoring A19 takes safety snapshot X at t=2000.
+    auto safetyX = s.put(payloadWith("X-safety"), SnapshotTrigger::Auto,
+                         {"SnapshotRestore", chainIds.back()}, 2000, {chainIds.back()});
+    ASSERT_TRUE(safetyX.has_value());
+
+    // Next verb's pre-mutation capture matches A19, moving HEAD back to A19
+    // (making safetyX off-chain).
+    auto backToA19 =
+        s.put(payloadWith("A-19"), SnapshotTrigger::Auto, {"SetDeviceEnabled", "d"}, 2001);
+    ASSERT_TRUE(backToA19.has_value());
+    EXPECT_EQ(*backToA19, chainIds.back());
+
+    // Subsequent verb writes Y at t=2002: chain Y -> A19 -> ... -> A1 has 20
+    // entries, plus off-chain safetyX = 21 autos total. A1 (t=1001) must be
+    // pruned while safetyX (t=2000) survives.
+    auto snapY =
+        s.put(payloadWith("Y-new"), SnapshotTrigger::Auto, {"SetDeviceEnabled", "d"}, 2002);
+    ASSERT_TRUE(snapY.has_value());
+
+    EXPECT_TRUE(fs::exists(dir_ / (*safetyX + ".json")));
+    EXPECT_TRUE(s.read(*safetyX).has_value());
+    EXPECT_FALSE(fs::exists(dir_ / (chainIds.front() + ".json")));
+}
+
+TEST_F(JsonSnapshotStoreTest, CleanupStaleTempFilesRemovesOnlySnapshotTmpFiles) {
+    auto s = store();
+    auto id = s.put(payloadWith("A"), SnapshotTrigger::Auto, {"v", "s"}, 100);
+    ASSERT_TRUE(id.has_value());
+
+    std::ofstream(dir_ / "HEAD.tmp") << "partial";
+    std::ofstream(dir_ / "deadbeef.json.tmp") << "{partial";
+    std::ofstream(dir_ / "unrelated.tmp") << "keep";
+    fs::create_directories(dir_ / "dir.json.tmp");
+
+    const auto removed = s.cleanupStaleTempFiles();
+    ASSERT_EQ(removed.size(), 2u);
+    EXPECT_EQ(removed[0], "HEAD.tmp");
+    EXPECT_EQ(removed[1], "deadbeef.json.tmp");
+    EXPECT_FALSE(fs::exists(dir_ / "HEAD.tmp"));
+    EXPECT_FALSE(fs::exists(dir_ / "deadbeef.json.tmp"));
+    EXPECT_TRUE(fs::exists(dir_ / "unrelated.tmp"));
+    EXPECT_TRUE(fs::is_directory(dir_ / "dir.json.tmp"));
+    EXPECT_TRUE(s.read(*id).has_value());
+}

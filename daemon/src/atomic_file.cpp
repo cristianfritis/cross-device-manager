@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdint>
@@ -370,6 +371,23 @@ core::Result<std::string> quarantineFile(const fs::path& dir, const std::string&
     if (::rename(source.c_str(), (dir / badName).c_str()) != 0)
         return core::makeError(core::Error::Code::Io, ioFailureText("quarantine", source, errno));
     return badName;
+}
+
+std::vector<std::string> cleanupTempFiles(const fs::path& dir, bool (*matches)(std::string_view)) {
+    std::vector<std::string> removed;
+    if (matches == nullptr) return removed;
+    const DirListing listing = listDirectory(dir);
+    if (listing.kind != DirListing::Kind::Names) return removed;
+    for (const auto& name : listing.names) {
+        if (!matches(name)) continue;
+        const fs::path candidate = dir / name;
+        struct stat st = {};
+        if (::lstat(candidate.c_str(), &st) != 0) continue;
+        if (!S_ISREG(st.st_mode)) continue;
+        if (::unlink(candidate.c_str()) == 0) removed.push_back(name);
+    }
+    std::ranges::sort(removed);
+    return removed;
 }
 
 }  // namespace devmgr::daemon

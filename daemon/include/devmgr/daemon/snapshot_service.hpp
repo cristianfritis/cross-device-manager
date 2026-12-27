@@ -41,14 +41,22 @@ class SnapshotService {
     core::Result<void> remove(const std::string& id);
 
     // Integrity-check -> live capture + own auto safety snapshot (protecting
-    // `id` from pruning) -> atomic write-back (StateStore replace-all +
-    // modprobe.d rewrite) -> hardware convergence (re-apply restored disables
-    // with per-device guard re-check; re-enable devices whose entries the
-    // restore removed). Guard refusals and modprobe/device write-back failures
-    // are ITEMS in the returned outcome, never verb errors; only
-    // integrity/capture/safety-snapshot/`NotWritten` state errors abort, and
-    // `WrittenNotDurable` on state finishes convergence then reports Io.
+    // `id` from pruning) -> stale devmgr-*.conf.tmp cleanup -> pre-commit
+    // modprobe.d rewrite + re-enable of removed entries -> commit point
+    // (StateStore replace-all) -> post-commit hardware convergence (re-apply
+    // restored disables with per-device guard re-check). Placing state.json
+    // replaceAll as the commit point (B20) makes rerunning SnapshotRestore(id)
+    // converge idempotently from any crash boundary without a separate journal.
+    // Guard refusals and modprobe/device failures are ITEMS in the returned
+    // outcome, never verb errors; degraded state, integrity/capture/safety
+    // snapshot errors, and `NotWritten` state commit errors fail with an error,
+    // and `WrittenNotDurable` on state finishes convergence then reports Io.
     core::Result<core::RestoreOutcome> restore(const std::string& id);
+
+    // Best-effort cleanup of leftover regular `devmgr-*.conf.tmp` files in
+    // `modprobeDir_` left behind by an interrupted write. Never removes
+    // directories, symlinks, or non-devmgr files. Returns removed filenames.
+    std::vector<std::string> cleanupStaleModprobeTempFiles() const;
 
     // ApiVersion 4 read verb. What-changed between two stored snapshots, or —
     // when `targetId` is empty — between a snapshot and the live system, which

@@ -21,8 +21,8 @@
 | Priority | Item | Status | Notes / Evidence |
 |---|---|---|---|
 | S01 | Close and verify current GUI/TUI native polish | **Done (Linux verified; Windows CI pending)** | Committed in `6ff079e` (`openspec/changes/gui-tui-native-polish`). Linux `linux-debug` (962/962) and `nosdbus` pass; clang-format clean. |
-| S02 | Crash-safe snapshot restore on interruption (B20) | **Next (In queue)** | Commit-point order (`capture -> safety snapshot -> modprobe writeback -> re-enable -> state.json replaceAll -> re-apply`), idempotent rerun, leftover `.tmp` cleanup. Contract in `docs/designs/devmgrd-store-integrity-brief.md`. |
-| S03 | Post-action real-state verification & critical device guards | **Next after S02** | Read back sysfs `authorized` / driver bind state after enable/disable and report mismatch/transition/disconnect; audit `critical_device_guard.cpp` and `linux_criticality_prober.cpp` for incomplete evidence, mounted storage, and dependency gaps. |
+| S02 | Crash-safe snapshot restore on interruption (B20) | **Done** | Commit-point order (`capture -> safety snapshot -> stale tmp cleanup -> modprobe writeback -> re-enable -> state.json replaceAll -> re-apply`), idempotent rerun, M1 recency-based safety retention, startup `.tmp` cleanup. |
+| S03 | Post-action real-state verification & critical device guards | **Next (In queue)** | Read back sysfs `authorized` / driver bind state after enable/disable and report mismatch/transition/disconnect; audit `critical_device_guard.cpp` and `linux_criticality_prober.cpp` for incomplete evidence, mounted storage, and dependency gaps. |
 | S04 | Reliable topology, functional deduplication & hotplug | **Pending** | Canonical sysfs topology/parent/interface dedup without breaking persisted `state.json` / snapshot device identities; hotplug burst stability. |
 | S05 | Driver, PCIe, IOMMU & Windows problem-code diagnostics | **Designed (`diag-hardware`)** | PCIe effective link speed/width vs slot capability, IOMMU group, driver-available/unbound badges, and native Windows `CM_Get_DevNode_Status` problem codes (`docs/designs/read-only-hardware-diagnostics.md`). |
 | S06 | Device-correlated kernel logs (`/dev/kmsg`) | **Designed (`diag-kmsg`)** | Per-device `/dev/kmsg` snapshot + refresh, exact device identity correlation, `CAP_SYSLOG` via `devmgrd` when restricted, cursor/loss visibility. |
@@ -64,7 +64,7 @@
 ## Execution Order
 
 1. ~~**S01** — Close and verify `gui-tui-native-polish`~~ (committed in `6ff079e`)
-2. **S02** — Crash-safe snapshot restore (`B20`, recovery slice 2)
+2. ~~**S02** — Crash-safe snapshot restore (`B20`, recovery slice 2)~~
 3. **S03** — Post-write real-state verification & critical device guards
 4. **S05 (`diag-hardware`) + Windows problem codes** — already designed in `docs/designs/read-only-hardware-diagnostics.md`
 5. **S06 (`diag-kmsg`)** — already designed in `docs/designs/read-only-hardware-diagnostics.md`

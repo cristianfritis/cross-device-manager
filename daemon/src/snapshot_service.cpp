@@ -33,6 +33,10 @@ bool isDevmgrOwned(const std::string& fileName) {
     return fileName.starts_with("devmgr-") && fileName.ends_with(".conf");
 }
 
+bool isDevmgrModprobeTempFile(std::string_view fileName) {
+    return fileName.starts_with("devmgr-") && fileName.ends_with(".conf.tmp");
+}
+
 bool containsKey(const std::vector<core::DisabledDeviceEntry>& entries,
                  const core::DeviceKey& key) {
     return std::ranges::any_of(entries, [&](const auto& e) { return e.key == key; });
@@ -151,7 +155,18 @@ core::Result<core::SnapshotDiff> SnapshotService::diff(const std::string& baseId
     return diff;
 }
 
+std::vector<std::string> SnapshotService::cleanupStaleModprobeTempFiles() const {
+    auto removed = cleanupTempFiles(modprobeDir_, isDevmgrModprobeTempFile);
+    for (const auto& name : removed) {
+        spdlog::info("removed stale modprobe temp file {}/{}", escapeForMessage(modprobeDir_),
+                     escapeForMessage(name));
+    }
+    return removed;
+}
+
 core::Result<core::RestoreOutcome> SnapshotService::restore(const std::string& id) {
+    if (state_.isDegraded()) return tl::unexpected(state_.degradedError());
+
     auto snap = store_.read(id);  // (1) integrity: corrupt/unknown/future all refuse here
     if (!snap) return tl::unexpected(snap.error());
 
@@ -168,14 +183,31 @@ core::Result<core::RestoreOutcome> SnapshotService::restore(const std::string& i
     outcome.snapshotId = id;
     outcome.safetySnapshotId = *safety;
 
-    // (3) Atomic write-back of everything devmgr owns.
-    const WriteOutcome replaced = state_.replaceAll(snap->payload.entries);
-    if (replaced.kind == WriteOutcome::Kind::NotWritten) return tl::unexpected(replaced.error);
+    // (3) Pre-commit steps (B20): clean stale devmgr-*.conf.tmp files, rewrite
+    // modprobe.d, and re-enable entries removed by the restore BEFORE replacing
+    // state.json. If the daemon crashes before state.json commits, state.json
+    // still holds `pre`, so the startup sweep stays consistent and rerunning
+    // SnapshotRestore(id) sees `pre` and converges from any boundary.
+    (void)cleanupStaleModprobeTempFiles();
     writeBackModprobe(*pre, snap->payload, outcome.items);
-
-    // (4) Hardware convergence: entries the restore removed get re-enable
-    // attempts; entries now desired get the enforcement re-apply treatment.
     reEnableRemoved(*pre, snap->payload, outcome.items);
+
+    // (4) Commit point: replace state.json atomically.
+    const WriteOutcome replaced = state_.replaceAll(snap->payload.entries);
+    if (replaced.kind == WriteOutcome::Kind::NotWritten) {
+        const std::string msg = "restore of " + core::snapshotShortId(id) +
+                                " could not commit state.json (" + replaced.error.message +
+                                "); pre-commit modprobe/re-enable steps may have run (safety "
+                                "snapshot " +
+                                core::snapshotShortId(*safety) +
+                                "); fix the disk error and rerun SnapshotRestore";
+        spdlog::warn("{}", msg);
+        return core::makeError(core::Error::Code::Io, msg);
+    }
+
+    // (5) Post-commit hardware convergence: re-apply entries desired in target.
+    // A crash here leaves state.json at target, so the startup sweep or
+    // rerunning SnapshotRestore(id) converges the remaining disables.
     reApplyRestored(outcome.items);
 
     if (replaced.kind == WriteOutcome::Kind::WrittenNotDurable) {

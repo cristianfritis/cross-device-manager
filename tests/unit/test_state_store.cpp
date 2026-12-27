@@ -303,3 +303,26 @@ TEST_F(StateStoreTest, FailedLoadEntersDegradedModeAndBlocksAllMutators) {
     EXPECT_FALSE(store.isDegraded());
     EXPECT_FALSE(store.loadError().has_value());
 }
+
+TEST_F(StateStoreTest, LoadCleansStaleStateTmpFileButPreservesDirectory) {
+    fs::create_directories(dir_);
+    {
+        std::ofstream out(dir_ / "state.json.tmp");
+        out << "{partial";
+    }
+    {
+        std::ofstream out(dir_ / "other.tmp");
+        out << "unrelated";
+    }
+    ASSERT_TRUE(fs::exists(dir_ / "state.json.tmp"));
+    ASSERT_TRUE(fs::exists(dir_ / "other.tmp"));
+    StateStore store(dir());
+    ASSERT_TRUE(store.load().has_value());
+    EXPECT_FALSE(fs::exists(dir_ / "state.json.tmp"));
+    EXPECT_TRUE(fs::exists(dir_ / "other.tmp"));
+
+    // A directory at state.json.tmp is never removed by cleanup.
+    fs::create_directories(dir_ / "state.json.tmp");
+    ASSERT_TRUE(store.load().has_value());
+    EXPECT_TRUE(fs::is_directory(dir_ / "state.json.tmp"));
+}

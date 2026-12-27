@@ -21,6 +21,7 @@
 
 namespace fs = std::filesystem;
 using devmgr::daemon::atomicWriteFile;
+using devmgr::daemon::cleanupTempFiles;
 using devmgr::daemon::DirListing;
 using devmgr::daemon::escapeForMessage;
 using devmgr::daemon::ioFailureText;
@@ -188,6 +189,27 @@ TEST_F(AtomicFileTest, AtomicWriteFileHandlesDurableAndFailureCases) {
     writeText(regularDir, "file");
     const auto notDir = atomicWriteFile(regularDir, "item.json", "x");
     EXPECT_EQ(notDir.kind, WriteOutcome::Kind::NotWritten);
+}
+
+TEST_F(AtomicFileTest, CleanupTempFilesRemovesMatchingRegularFilesOnly) {
+    auto isTmp = [](std::string_view name) { return name.ends_with(".tmp"); };
+    EXPECT_TRUE(cleanupTempFiles(dir_ / "missing", isTmp).empty());
+
+    writeText(dir_ / "a.tmp", "stale-a");
+    writeText(dir_ / "b.tmp", "stale-b");
+    writeText(dir_ / "keep.json", "keep");
+    fs::create_directories(dir_ / "dir.tmp");
+    fs::create_symlink(dir_ / "keep.json", dir_ / "link.tmp");
+
+    const auto removed = cleanupTempFiles(dir_, isTmp);
+    ASSERT_EQ(removed.size(), 2u);
+    EXPECT_EQ(removed[0], "a.tmp");
+    EXPECT_EQ(removed[1], "b.tmp");
+    EXPECT_FALSE(fs::exists(dir_ / "a.tmp"));
+    EXPECT_FALSE(fs::exists(dir_ / "b.tmp"));
+    EXPECT_TRUE(fs::exists(dir_ / "keep.json"));
+    EXPECT_TRUE(fs::is_directory(dir_ / "dir.tmp"));
+    EXPECT_TRUE(fs::is_symlink(dir_ / "link.tmp"));
 }
 
 TEST_F(AtomicFileTest, QuarantineFileReportsErrorWhenRenameFails) {

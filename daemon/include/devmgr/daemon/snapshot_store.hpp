@@ -79,6 +79,10 @@ class JsonSnapshotStore final : public ISnapshotStore {
     core::Result<void> remove(const std::string& id) override;
     core::Result<std::optional<std::string>> head() override;
 
+    // Best-effort startup cleanup of leftover regular HEAD.tmp and *.json.tmp
+    // files left behind by an interrupted write. Returns removed filenames.
+    std::vector<std::string> cleanupStaleTempFiles();
+
    private:
     struct ReadResult {
         enum class Disposition { Healthy, Absent, Quarantined, Untouched };

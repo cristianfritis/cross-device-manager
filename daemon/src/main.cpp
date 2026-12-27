@@ -115,8 +115,10 @@ int serve(const Options& opts) {
         std::mutex applyMutex;
         auto authority = makeAuthority(opts.authority);
         daemon::JsonSnapshotStore snapshotStore(opts.stateDir + "/snapshots");
+        (void)snapshotStore.cleanupStaleTempFiles();
         daemon::SnapshotService snapshots(snapshotStore, store, enumerator, controller, prober,
                                           opts.modprobeDir);
+        (void)snapshots.cleanupStaleModprobeTempFiles();
         daemon::RequestProcessor processor(controller, prober, *authority, drivers, enumerator,
                                            store, snapshots, applyMutex, opts.sysfsRoot);
         daemon::EnforcementService enforcement(enumerator, controller, prober, store, applyMutex);

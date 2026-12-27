@@ -242,6 +242,10 @@ core::Result<void> writeSnapshotDoc(const std::string& dir, const std::string& i
     return checkWriteOutcome(atomicWriteFile(dir, snapshotFileName(id), *docText), id);
 }
 
+bool isSnapshotTempFile(std::string_view name) {
+    return name == "HEAD.tmp" || name.ends_with(".json.tmp");
+}
+
 }  // namespace
 
 JsonSnapshotStore::JsonSnapshotStore(std::string dirPath) : dir_(std::move(dirPath)) {}
@@ -423,17 +427,39 @@ void JsonSnapshotStore::pruneLocked(const std::set<std::string>& keep) {
     auto metas = scanLocked();
     if (!metas) return;
     auto ordered = orderNewestFirst(std::move(*metas), *headId);
-    std::size_t autosSeen = 0;
-    for (const auto& m : ordered) {
+
+    // M1: rank automatic snapshots by recency (createdAtUtc descending,
+    // breaking ties by HEAD-chain order) rather than HEAD-chain-first, so a
+    // recent off-chain SnapshotRestore safety snapshot is not pruned ahead of
+    // older on-chain automatic snapshots. HEAD itself is always protected.
+    std::vector<core::SnapshotMeta> autos;
+    for (auto& m : ordered) {
         if (m.health != core::SnapshotHealth::Ok || m.trigger != core::SnapshotTrigger::Auto)
             continue;  // manual snapshots exempt; corrupt/unsupported never auto-deleted
+        autos.push_back(std::move(m));
+    }
+    std::ranges::stable_sort(
+        autos, [](const auto& a, const auto& b) { return a.createdAtUtc > b.createdAtUtc; });
+
+    std::size_t autosSeen = 0;
+    for (const auto& m : autos) {
         if (++autosSeen <= kKeepAutoSnapshots) continue;
-        if (keep.contains(m.id)) continue;
+        if (keep.contains(m.id) || (*headId && *headId == m.id)) continue;
         // Deleting the parent of the oldest survivor leaves a dangling parent
         // id; list() tolerates that by design.
         std::error_code ec;
         fs::remove(fs::path(dir_) / snapshotFileName(m.id), ec);
     }
+}
+
+std::vector<std::string> JsonSnapshotStore::cleanupStaleTempFiles() {
+    const std::scoped_lock<std::mutex> lock(mutex_);
+    auto removed = cleanupTempFiles(dir_, isSnapshotTempFile);
+    for (const auto& name : removed) {
+        spdlog::info("removed stale snapshot temp file {}/{}", escapeForMessage(dir_),
+                     escapeForMessage(name));
+    }
+    return removed;
 }
 
 core::Result<core::Snapshot> JsonSnapshotStore::read(const std::string& id) {

@@ -34,31 +34,43 @@ Snapshot creation SHALL run under the daemon apply mutex so the captured payload
 - **WHEN** a snapshot creation and another mutating request race
 - **THEN** the snapshot payload equals the state either fully before or fully after the other mutation, never a mix
 
-### Requirement: Restore writes state back atomically then converges hardware
-`SnapshotRestore(id)` SHALL, under the apply mutex: (1) verify the snapshot's integrity; (2) atomically replace `state.json` content and devmgr-written modprobe.d files with the payload; (3) converge hardware: run an enforcement sweep so entries present in the restored state are re-applied (per-device `CriticalDeviceGuard` re-check, existing enforcement path), and for each entry present before restore but absent after, attempt to re-enable the device. Guard refusals during convergence SHALL be reported per device and MUST NOT be bypassed; restore completes with a per-item outcome summary.
+### Requirement: Restore uses state.json as commit point and converges idempotently
+`SnapshotRestore(id)` SHALL, under the apply mutex: (1) refuse while `state.json` is degraded and verify the target snapshot's integrity; (2) capture live state and write its own `auto` safety snapshot protecting `id` from pruning; (3) clean leftover regular `devmgr-*.conf.tmp` files and execute pre-commit steps — rewrite devmgr-written `modprobe.d` files and attempt to re-enable every entry present before restore but absent in the target; (4) commit `state.json` atomically via `replaceAll`; (5) converge post-commit hardware by re-applying entries present in the restored state (per-device `CriticalDeviceGuard` re-check, existing enforcement path). Guard refusals and per-item modprobe/device failures during convergence SHALL be reported per item and MUST NOT be bypassed; restore completes with a per-item outcome summary.
 
-If the `state.json` replacement is not written, the restore SHALL fail with the daemon's in-memory state unchanged and no hardware touched. If it is written but not confirmed durable, the restore SHALL still finish convergence (stopping would leave devices disabled with no record), log the outcome, and then fail with `Io` naming the safety snapshot and saying the restore was applied but `state.json` durability is not confirmed.
+Placing `state.json` replacement as the commit point guarantees crash recovery without a separate journal: a crash before the commit point leaves `state.json` at the pre-restore state so the startup sweep stays aligned and rerunning `SnapshotRestore(id)` converges from any point (including a mixed set of `devmgr-*.conf` files and leftover `.tmp` files); a crash after the commit point leaves `state.json` at the target state so the startup sweep or rerunning `SnapshotRestore(id)` converges the remaining disables.
+
+If the `state.json` replacement is not written, the restore SHALL keep the daemon's in-memory and on-disk state unchanged at the pre-restore entries, skip post-commit re-apply disables, and fail with `Io` naming the safety snapshot and explaining that pre-commit steps may have run and rerunning `SnapshotRestore` after fixing the disk error will converge. If it is written but not confirmed durable, the restore SHALL still finish post-commit convergence, log the outcome, and then fail with `Io` naming the safety snapshot and saying the restore was applied but `state.json` durability is not confirmed.
+
+On daemon startup, leftover regular temporary files (`state.json.tmp`, `HEAD.tmp`, `*.json.tmp`, `devmgr-*.conf.tmp`) SHALL be removed on a best-effort basis without touching directories, symlinks, or non-devmgr files.
 
 #### Scenario: Restore re-enables a device disabled after the snapshot
 - **WHEN** a device was disabled after snapshot S was taken and `SnapshotRestore(S)` runs
-- **THEN** the entry is removed from the store and a re-enable is attempted on the device
+- **THEN** the device is re-enabled before `state.json` commits, and `state.json` removes the entry
 
 #### Scenario: Restore re-applies a disable removed after the snapshot
 - **WHEN** a device entry present in snapshot S was re-enabled after S and `SnapshotRestore(S)` runs
-- **THEN** the enforcement path re-applies the disable, subject to the criticality guard
+- **THEN** `state.json` commits first and the enforcement path re-applies the disable, subject to the criticality guard
 
 #### Scenario: Guard refusal is reported, not bypassed
 - **WHEN** convergence would disable a device that now hosts the root disk
 - **THEN** that entry is marked guard-suspended, the device stays enabled, and the restore result reports the refusal
 
-#### Scenario: State write fails during restore
+#### Scenario: Interrupted restore before commit point converges on rerun
+- **WHEN** `SnapshotRestore(S)` is interrupted after partial modprobe write-back or partial re-enable and before `state.json` commits
+- **THEN** `state.json` still holds the pre-restore entries, the original safety snapshot remains on disk, and rerunning `SnapshotRestore(S)` removes leftover `devmgr-*.conf.tmp` files and converges modprobe, `state.json`, and hardware to S
+
+#### Scenario: Interrupted restore after commit point converges on rerun or startup sweep
+- **WHEN** `SnapshotRestore(S)` is interrupted after `state.json` commits and before all restored disables are re-applied
+- **THEN** `state.json` already holds the target entries and rerunning `SnapshotRestore(S)` (or the startup enforcement sweep) disables the remaining devices
+
+#### Scenario: State commit fails during restore
 - **WHEN** `SnapshotRestore(S)` runs and writing `state.json` fails before the rename
-- **THEN** the verb fails with Io, `ListDisabledDevices` returns the pre-restore entries, and no device is re-enabled or disabled
+- **THEN** the verb fails with Io naming the safety snapshot, `ListDisabledDevices` returns the pre-restore entries, post-commit disable re-apply does not run, and fixing the fault and rerunning `SnapshotRestore(S)` converges to S
 
 ### Requirement: Restore takes its own safety snapshot
 Before mutating anything, restore SHALL create an `auto` snapshot of the current state (reason verb = `SnapshotRestore`), so a restore is itself undoable.
 
-The snapshot being restored SHALL be passed as protected to that safety snapshot's creation, so pruning cannot delete it during its own restore.
+The snapshot being restored SHALL be passed as protected to that safety snapshot's creation, so pruning cannot delete it during its own restore. Automatic pruning SHALL rank auto snapshots by recency (`createdAtUtc` descending, tie-broken by HEAD-chain order) and always protect `HEAD` so a newly created off-chain `SnapshotRestore` safety snapshot is not evicted ahead of older on-chain automatic snapshots.
 
 #### Scenario: Undo a restore
 - **WHEN** a restore turns out to be wrong
@@ -67,6 +79,10 @@ The snapshot being restored SHALL be passed as protected to that safety snapshot
 #### Scenario: Restoring the oldest automatic snapshot keeps it
 - **WHEN** 20 auto snapshots exist and the oldest is restored
 - **THEN** the restore succeeds and the restored snapshot's file still exists afterward
+
+#### Scenario: Off-chain safety snapshot survives pruning after later verbs
+- **WHEN** 19 older automatic snapshots exist, a restore creates a newer safety snapshot X, HEAD moves back to an older snapshot, and another automatic snapshot Y is created
+- **THEN** pruning removes the oldest automatic snapshot while safety snapshot X remains on disk and readable
 
 ### Requirement: Documented restore limits
 Restore SHALL be config-level for modules: modprobe.d content is restored, but currently-loaded modules are not force-unloaded and blacklists take effect on next boot/hotplug. Firmware SHALL never be rolled back. Both limits SHALL be stated in user-facing docs and in the restore result text where applicable.
