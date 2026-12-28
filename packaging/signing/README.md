@@ -12,23 +12,28 @@ devmgr release assets are signed two independent ways (beta-06 task 5.2):
 Tester-facing verification commands live in `README.md` (§Verifying a download)
 and `BETA-TESTING.md`. This file is the **owner/maintainer** side.
 
-## One-time setup (owner) — required before the first signed release
+## Committed release key & secret setup (owner)
 
-The release workflow's signing step **fails on purpose** until this is done, so a
-release can never ship unsigned.
+The release public key is already committed at `packaging/signing/devmgr.pub`
+(key ID `8AFE327527D603BC`). The release workflow's signing step still **fails
+on purpose** if the corresponding repository secrets are absent or do not match
+the committed public key, so a release can never ship unsigned or mismatched.
+
+To provision a fresh key pair (or reproduce the initial setup from scratch):
 
 1. Generate a key pair (pick a strong password; store it in a password manager):
    ```sh
    minisign -G -p devmgr.pub -s devmgr.key
    ```
-2. Commit the **public** key, overwriting the placeholder:
+2. Commit the **public** key to `packaging/signing/devmgr.pub`:
    ```sh
    cp devmgr.pub packaging/signing/devmgr.pub
-   git add packaging/signing/devmgr.pub && git commit -m "chore(signing): add release public key"
+   git add packaging/signing/devmgr.pub && git commit -m "chore(signing): update release public key"
    ```
-   The committed file must no longer contain the `REPLACE_ME` sentinel — the
-   workflow checks for it and refuses to sign otherwise.
-3. Add the **secret** key and its password as GitHub Actions secrets on the repo:
+   The committed file must never contain a `REPLACE_ME` sentinel — the workflow
+   checks for it and refuses to sign otherwise.
+3. Ensure the matching **secret** key and its password are set as GitHub Actions
+   secrets on the repo:
    - `MINISIGN_SECRET_KEY` — the entire contents of `devmgr.key` (two lines).
    - `MINISIGN_PASSWORD` — the password chosen in step 1. Leave unset only if the
      key was generated passwordless (`minisign -G -W`).
@@ -42,11 +47,10 @@ release can never ship unsigned.
 
 ## What the workflow signs
 
-Every file in `dist/` that a tester downloads — currently the `.deb`, the
-`.tar.gz`, `SHA256SUMS`, and `SBOM.spdx.json`; the `.rpm` joins the set when task
-5.4 wires it into the release job. Each gets a detached `<file>.minisig`. The
-workflow then self-verifies every signature against the committed public key, so
-a mismatched key or a corrupt signature blocks the release.
+Every file in `dist/` that a tester downloads — `.deb`, `.rpm`, `.tar.gz`,
+`SHA256SUMS`, and `SBOM.spdx.json` — gets a detached `<file>.minisig`. The
+workflow then self-verifies every signature against `packaging/signing/devmgr.pub`
+(`8AFE327527D603BC`), so a mismatched key or corrupt signature blocks the release.
 
 ## Key rotation
 

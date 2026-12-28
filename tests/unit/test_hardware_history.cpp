@@ -1,6 +1,3 @@
-#include <unistd.h>
-
-#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -8,15 +5,13 @@
 #include <nlohmann/json.hpp>
 
 #include "devmgr/core/hardware_history.hpp"
+#include "fakes/scoped_temp_dir.hpp"
 
-namespace fs = std::filesystem;
 using namespace devmgr::core;
 
 TEST(HardwareHistoryTest, CapturesSavesListsAndDiffsCrossBootChanges) {
-    const fs::path dir =
-        fs::temp_directory_path() / ("devmgr-hwhist-" + std::to_string(::getpid()));
-    std::error_code ec;
-    fs::remove_all(dir, ec);
+    const devmgr::test::ScopedTempDir tempDir("devmgr-hwhist");
+    const auto& dir = tempDir.path();
 
     Device gpu;
     gpu.id = DeviceId{"pci-gpu"};
@@ -72,6 +67,4 @@ TEST(HardwareHistoryTest, CapturesSavesListsAndDiffsCrossBootChanges) {
     const auto j = nlohmann::json::parse(hardwareDiffToJson(diff));
     EXPECT_EQ(j["kernel_change"]["to"], "6.13.0");
     EXPECT_EQ(j["added"].size(), 1U);
-
-    fs::remove_all(dir, ec);
 }

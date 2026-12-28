@@ -29,7 +29,8 @@ add_executable(devmgr_gui_tests
     tests/test_update_list_model.cpp)
 target_include_directories(devmgr_gui_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(devmgr_gui_tests PRIVATE devmgr_gui Qt6::Test GTest::gtest)
-gtest_discover_tests(devmgr_gui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+gtest_discover_tests(devmgr_gui_tests
+    PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_STYLE_OVERRIDE=Fusion")
 
 add_executable(devmgr-gui src/main.cpp)
 target_link_libraries(devmgr-gui PRIVATE devmgr_gui)

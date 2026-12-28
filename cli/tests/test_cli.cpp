@@ -14,6 +14,7 @@
 #include "devmgr/core/result.hpp"
 #include "devmgr/core/snapshot_diff.hpp"
 #include "devmgr/core/snapshot_models.hpp"
+#include "fakes/scoped_temp_dir.hpp"
 
 using devmgr::core::Error;
 using devmgr::core::RestoreOutcome;
@@ -1391,8 +1392,8 @@ TEST(CliExpandedTierA, ReportHistoryDriversModulesAndUpdatesWorkOffline) {
 
     // A03: history capture + list + diff against live hardware.
     {
-        const std::string storeDir = "/tmp/devmgr-cli-hist-" +
-                                     std::to_string(static_cast<unsigned long>(std::time(nullptr)));
+        const devmgr::test::ScopedTempDir tempStore("devmgr-cli-hist");
+        const std::string storeDir = tempStore.string();
         std::ostringstream out1, err1;
         EXPECT_EQ(cli::run(ctx, {"history", "capture", "--store", storeDir}, out1, err1), cli::kOk)
             << err1.str();
@@ -1407,8 +1408,6 @@ TEST(CliExpandedTierA, ReportHistoryDriversModulesAndUpdatesWorkOffline) {
         EXPECT_EQ(cli::run(ctx, {"history", "diff", "--store", storeDir}, out3, err3), cli::kOk)
             << err3.str();
         EXPECT_NE(out3.str().find("driver: (none) -> usbhid"), std::string::npos);
-        std::error_code ec;
-        std::filesystem::remove_all(storeDir, ec);
     }
 
     // A12: updates list with no providers emits [].

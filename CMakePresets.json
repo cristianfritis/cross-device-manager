@@ -23,6 +23,29 @@
       }
     },
     {
+      "name": "linux-nosdbus",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-nosdbus",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "DEVMGR_WITH_SDBUS": "OFF"
+      }
+    },
+    {
+      "name": "platform-none",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/platform-none",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "DEVMGR_PLATFORM": "none",
+        "DEVMGR_BUILD_GUI": "OFF",
+        "DEVMGR_BUILD_INTEGRATION_TESTS": "OFF"
+      }
+    },
+    {
       "name": "windows-debug",
       "generator": "Visual Studio 17 2022",
       "architecture": "x64",
@@ -33,11 +56,26 @@
         "DEVMGR_PLATFORM": "windows",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       }
+    },
+    {
+      "name": "windows-release",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/windows-release",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "DEVMGR_PLATFORM": "windows",
+        "DEVMGR_BUILD_GUI": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "linux-debug", "configurePreset": "linux-debug" },
     { "name": "linux-packaged", "configurePreset": "linux-packaged" },
-    { "name": "windows-debug", "configurePreset": "windows-debug", "configuration": "Debug" }
+    { "name": "linux-nosdbus", "configurePreset": "linux-nosdbus" },
+    { "name": "platform-none", "configurePreset": "platform-none" },
+    { "name": "windows-debug", "configurePreset": "windows-debug", "configuration": "Debug" },
+    { "name": "windows-release", "configurePreset": "windows-release", "configuration": "Release" }
   ]
 }

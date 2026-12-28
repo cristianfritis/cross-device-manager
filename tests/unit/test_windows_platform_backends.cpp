@@ -45,6 +45,7 @@ TEST(WindowsPlatformBackendsTest, ReportsExactlyTheThreeImplementedCapabilities)
     // Stated, not inferred from every device looking ordinary. A Windows write
     // verb may not ship until this is true.
     EXPECT_FALSE(caps.criticalityProbing);
+    EXPECT_FALSE(caps.kernelLog);
 }
 
 // The descriptor and the set agree, which is what makes "no mutation is
@@ -86,9 +87,13 @@ TEST(WindowsPlatformBackendsTest, EveryMutatingVerbRefusesWithoutTouchingTheSyst
     EXPECT_TRUE(refused(set.privileged.snapshotRestore("id")));
     EXPECT_TRUE(refused(set.privileged.snapshotDelete("id")));
     EXPECT_TRUE(refused(set.privileged.snapshotList()));
+    EXPECT_TRUE(refused(set.privileged.snapshotDiff("base", "target")));
     EXPECT_TRUE(refused(set.privileged.listDisabledDevices()));
+    EXPECT_TRUE(refused(set.privileged.readDeviceLogs("id", devmgr::core::KernelLogQuery{},
+                                                      /*interactive=*/false)));
 
     EXPECT_TRUE(refused(set.criticality.probe()));
+    EXPECT_TRUE(refused(set.kernelLog.readDeviceLogs("id", devmgr::core::KernelLogQuery{})));
 }
 
 // Secure Boot that cannot be read is unknown, never "off" — "off" is a claim

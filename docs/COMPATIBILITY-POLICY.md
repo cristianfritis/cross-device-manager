@@ -4,8 +4,9 @@ The rules that let a devmgr client and daemon of different ages talk to each
 other, and the rules for evolving the on-disk snapshot format without stranding
 data. Two independent version lines are covered:
 
-1. **D-Bus `ApiVersion`** — the client↔daemon wire contract.
-2. **Snapshot `formatVersion`** — the on-disk snapshot document format.
+1. **D-Bus `ApiVersion`** — the client↔daemon wire contract (currently `5`).
+2. **Snapshot `formatVersion`** — the on-disk snapshot document format (currently `1`).
+3. **Unprivileged CLI JSON & local hardware history schemas** — versioned client-side output and local observation files (currently `v1`; `v2` schemas are **planned** for `S10–S12` and are not yet active on HEAD).
 
 This document is authoritative. The constants it cites are the single source of
 truth; if code and this doc disagree, the code wins and this doc is the bug.
@@ -80,6 +81,7 @@ daemon as a read-only D-Bus property and defined once at
 | 2 | Phase 4/5 | Enumeration, enable/disable, driver bind/unbind, `ListDisabledDevices`, module load/unload |
 | 3 | Phase 7 | Snapshot verbs — `SnapshotList() -> s`, `SnapshotCreate(s label) -> s`, `SnapshotRestore(s id) -> s`, `SnapshotDelete(s id)` |
 | 4 | beta-06 | `SnapshotDiff(s base_id, s target_id) -> s` (empty `target_id` ⇒ live state); the `org.devmgr.Error.InvalidArgs` wire error name |
+| 5 | S06 (`diag-kmsg`) | `ReadDeviceLogs(s sysfs_path, t after_seq, b from_start, u limit, b interactive) -> (aa{sv} records, a{sv} meta)` (guarded by `org.devmgr.read-kernel-log` / `CAP_SYSLOG`) |
 
 ### The additive-only rule
 
@@ -109,6 +111,7 @@ gates on it before the call:
 ```
 snapshotList/Create/Restore/Delete → ensureApi(3)
 snapshotDiff                        → ensureApi(4)
+readDeviceLogs                      → ensureApi(5)
 module/driver/disabled-list verbs   → ensureApi(2)
 ```
 
@@ -145,7 +148,8 @@ the stable error *name*, never on message text.
 When `devmgrd` enters degraded state-store mode because `/var/lib/devmgrd/state.json`
 failed to load at startup, `ListDisabledDevices` returns `org.devmgr.Error.Io`
 (naming the load failure and restart instruction) rather than an empty list.
-`ApiVersion` remains `4` and the wire signature `() -> aa{sv}` is unchanged.
+`ApiVersion` was not bumped for this ruling (remains `5` on HEAD, with the wire
+signature `() -> aa{sv}` unchanged).
 Returning `[]` would falsely claim zero devices are disabled; returning the
 existing `Io` error is the deliberate compatibility ruling (finding M16) so both
 current and older clients see a failure instead of silent state loss, while
@@ -211,6 +215,28 @@ The storage backend swap planned post-beta (content-addressed backend behind the
 `ISnapshotStore` interface — `daemon/include/devmgr/daemon/snapshot_store.hpp`)
 is an *implementation* change, not a format change, as long as the on-disk
 document format stays v1. It requires no `formatVersion` bump.
+
+---
+
+## 3. Unprivileged CLI JSON & local hardware history schemas
+
+Client-side diagnostic exports (`devmgr doctor --json`, `devmgr report --format json`)
+and the unprivileged local observation store (`devmgr history ...`) evolve
+independently of D-Bus `ApiVersion` and privileged daemon snapshots.
+
+- **Current HEAD behavior (v1):** `doctor --json`, `report --format json`, and
+  `history` (`*.json`, `kind: "hardware_observation"`) emit v1 payloads.
+- **Planned v1.0 transition (v2 — NOT yet active on HEAD):** Slices `S10–S12`
+  (specified in `docs/designs/v1.0-closure.md` Rev 5.1) plan explicit `schema_version: 2`
+  contracts for typed evidence in `doctor`, source-driven redacted `report`,
+  rollback-isolated `*.v2.obs` local observations (`kind: "hardware_observation_v2"`),
+  `history list` `{schema_version, observations, issues}`, and conservation-safe
+  `history diff`.
+- **Non-destructive read compatibility rule:** Readers introduced in `S11–S12`
+  MUST continue reading existing v1 `*.json` observation files without
+  destructive auto-migration, and `--schema-version 1` MUST refuse rather than
+  fabricate misleading values when uncertainty cannot be represented honestly
+  in v1 types.
 
 ---
 

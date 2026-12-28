@@ -34,6 +34,7 @@ inline std::vector<std::string> capabilityMismatches(const pal::PlatformCapabili
     check("systemInfo", caps.systemInfo, &set.systemInfo, &pal::refusingSystemInfo());
     check("criticalityProbing", caps.criticalityProbing, &set.criticality,
           &pal::refusingCriticalityProber());
+    check("kernelLog", caps.kernelLog, &set.kernelLog, &pal::refusingKernelLog());
     if (caps.updateProviders == set.updateProviders.empty()) bad.emplace_back("updateProviders");
     return bad;
 }

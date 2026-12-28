@@ -1,8 +1,9 @@
 # Backlog & v1.0 Prioritized Roadmap
 
 * **Updated:** 2026-12-27
-* **Baseline:** `feat/diag-views` after `gui-tui-native-polish` (`6ff079e`), `diag-views` (`b9ace09`), and recovery slices 1a/1b (`ffa9604`, `88e58ec`). Declared version `0.6.0-beta.2`.
+* **Baseline:** `feat/diag-views` @ `4fde29c` (after `gui-tui-native-polish` `6ff079e`, `diag-views` `b9ace09`, recovery slices 1a/1b `ffa9604`/`88e58ec`, and S01–S08/A01–A03/A08/A12 commits). Declared version `0.6.0-beta.2`.
 * **References:**
+  * v1.0 closure design (`NEXT-S09..S12`, slices `S09a -> S10 -> S11 -> S12 -> S09b`): `docs/designs/v1.0-closure.md` (Rev 5.1)
   * Detailed v1.0 brainstorm analysis: `docs/designs/roadmap-v1.0-brainstorm-2026-12-27.md`
   * Recovery contract (slices 1a, 1b, 2 / B20): `docs/designs/devmgrd-store-integrity-brief.md`, `docs/designs/devmgrd-store-integrity.md`
   * Read-only diagnostics (`diag-views`, `diag-hardware`, `diag-kmsg`, `diag-kmsg-follow`): `docs/designs/read-only-hardware-diagnostics.md`
@@ -27,13 +28,22 @@
 | S05 | Driver, PCIe, IOMMU & Windows problem-code diagnostics | **Done** | Implemented pure core diagnostics (`core/diagnostics.hpp`), Linux sysfs PCIe/IOMMU/kmod readers with per-pass caching, Windows `CM_PROB_*` problem-code catalog & `DEVPKEY_PciDevice_*` link mapping, `DeviceDetailVM` Diagnostics section, JSON schema, and CLI `devices show` output. |
 | S06 | Device-correlated kernel logs (`/dev/kmsg`) | **Done** | Implemented pure `/dev/kmsg` parser & A.4 cursor accumulator (`core/kernel_log.hpp`), `pal::IKernelLog`, Linux `KmsgReader` with bounded sysfs child-node key-set walk, D-Bus ApiVersion 5 `ReadDeviceLogs` + B3 path validation + `org.devmgr.read-kernel-log` (`CAP_SYSLOG`), `ApplicationFacade` direct-then-daemon fallback, `DeviceLogVM` (5000-record client cap), CLI `devices log`, and on-demand GUI/TUI kernel log panes. |
 | S07 | Diagnostic & rescue CLI (works without GUI/daemon) | **Done** | Added `devmgr doctor [--json]` (system posture, capabilities, daemon reachability/degraded status, local device/PCIe/problem/unbound-driver summary, update provider availability) usable without GUI or daemon, alongside `devices list/show/log` and `snapshot ...`. |
-| S08 | Packaging, signing, compatibility & upgrade tests | **Done (automated contracts; VM/CI release gate ready)** | Added `scripts/verify-packaging-contracts.sh` wired into CTest (`packaging_contract_guard`), updated `test/vm/phase8-sandbox-smoke.sh` for S06 `CAP_SYSLOG`/`/dev/kmsg` & `devmgr doctor`, and documented v1.0 packaging/signing/upgrade & Windows Read-Only Preview policy in `docs/PLATFORM-SUPPORT.md`. |
+| S08 | Packaging, signing, compatibility & upgrade tests | **Automated contracts done; real `G1–G8` release qualification pending (`S09b`)** | Added `scripts/verify-packaging-contracts.sh` wired into CTest (`packaging_contract_guard`), updated `test/vm/phase8-sandbox-smoke.sh` for S06 `CAP_SYSLOG`/`/dev/kmsg` & `devmgr doctor`, and documented v1.0 packaging/signing/upgrade & Windows Read-Only Preview policy in `docs/PLATFORM-SUPPORT.md`. End-to-end release pipeline gating, bidirectional RPM/OpenRC VM execution, native Windows smoke, and signature verification remain tracked in `NEXT-S09` (`S09b`). |
+
+### NEXT-S — v1.0 Closure Hardening & Release Qualification (`S09a -> S10 -> S11 -> S12 -> S09b`)
+
+| Priority | Slice(s) | Status | Scope |
+|---|---|---|---|
+| NEXT-S09 | `S09a` (CI/presets/docs), `S09b` (release/OpenRC/VM gates) | **`S09a` active; `S09b` blocked on `OQ-1`** | `S09a`: cross-platform test portability, capability-gated CMake presets (`linux-nosdbus`, `platform-none`, `windows-release`) + negative controls, Windows refusal/smoke CI, doc reconciliation. `S09b`: acyclic release DAG (`G1–G8`), pinned static `libsystemd` + LGPL-2.1 §6, Gentoo/glibc+Qt6 OpenRC VM (`G6`), bidirectional RPM/DEB VM (`G5`), private Windows Release bundle (`G7`). |
+| NEXT-S10 | `S10` | **Planned (after `S09a`)** | Passive non-activating D-Bus probing, non-mutating snapshot listing, 7-state `Evidence<T>` & `doctor` v2, `EnumerationSnapshot` consumer safety, non-blocking UI PAL paths, and factual DKMS/sig_enforce states. |
+| NEXT-S11 | `S11` | **Planned (after `S10`)** | `pal::IPrivateFileStore`, `pal::ICrypto` (OpenSSL `libcrypto` / Windows CNG), rollback-safe `*.v2.obs` store hardening, source-driven `report` v2 redaction, and `history list` v2. |
+| NEXT-S12 | `S12` | **Planned (after `S11`)** | Conservation-safe hardware history diff engine (`v2`), Linux serial provenance (`DeviceKey`/`stableId` frozen), Windows CfgMgr32 `VID/PID`/`UNIQUEID`/PCIe extraction, exit codes, and `p95 <= 1.10x` benchmark (`G8`). |
 
 ### A — Key v1.0 differentiators (pick subset after S)
 
 * ⭐ **Type & physical connection tree views** (`A01`) — **Done**: cross-platform type vocabulary (`DeviceCategory`), physical parent/child Connection tree with ancestor preservation on filter and sysfs prefix fallback across GUI, TUI, and CLI (`--view type|connection`).
-* ⭐ **Offline diagnostic reports with redaction** (`A02`) — **Done**: pure redaction & report generator (`core/diagnostic_report.hpp`) + `devmgr report [--format markdown|json] [--output <path>] [--no-redact]`, redacting serials, MACs, UUIDs, WWNs, and home paths by default.
-* ⭐ **Cross-boot hardware history & comparison** (`A03`) — **Done**: unprivileged hardware observation store (`core/hardware_history.hpp`, separate from `/var/lib/devmgrd/snapshots/`) + `devmgr history capture|list|diff` comparing kernel, driver, PCIe, and device additions/removals across reboots.
+* ⭐ **Offline diagnostic reports with redaction** (`A02`) — **Implemented (hardening pending in `S11`)**: pure redaction & report generator (`core/diagnostic_report.hpp`) + `devmgr report [--format markdown|json] [--output <path>] [--no-redact]`. Source-driven redaction independent of `Device::serial`, atomic `-o` writes, passive daemon parity, and planned v2 schema remain in `NEXT-S11`.
+* ⭐ **Cross-boot hardware history & comparison** (`A03`) — **Implemented (hardening pending in `S11–S12`)**: unprivileged hardware observation store (`core/hardware_history.hpp`, separate from `/var/lib/devmgrd/snapshots/`) + `devmgr history capture|list|diff`. Private-store hardening, `.v2.obs` rollback isolation, HMAC local fingerprints, and conservation-safe diffing remain in `NEXT-S11`/`NEXT-S12`.
 * ⭐ **Identify available, unbound, or broken drivers** (`A08`) — **Done**: complements S05 (`diag-hardware`) with `devmgr devices drivers [--issues-only] [--json]` and `devmgr doctor` unbound-module summary.
 * ⭐ **Expanded read-only CLI** (`A12`) — **Done**: `devmgr modules list|show`, `devmgr updates list`, `devmgr report`, `devmgr history`, `devmgr devices drivers`, and `devmgr doctor` with stable exit codes and JSON output.
 * **Optional passive hardware readers** (`A04`–`A07`) — Deferred post-v1.0: SMART/NVMe health (no wake/selftests), `hwmon` (sensors), USB4/Thunderbolt/Type-C, and power/wakeup/rfkill read-only state.
@@ -70,5 +80,6 @@
 5. ~~**S06 (`diag-kmsg`)**~~ — device-correlated `/dev/kmsg` logs + ApiVersion 5 `ReadDeviceLogs` + on-demand GUI/TUI/CLI surfaces
 6. ~~**S04**~~ — Canonical topology, dedup & hotplug hardening
 7. ~~**S07**~~ — Diagnostic/rescue CLI (`doctor`, capabilities, offline inventory parity)
-8. ~~**S08**~~ — Packaging, signing, compatibility & upgrade verification
-9. ~~Selected **Tier A** differentiators (`A01`, `A02`, `A03`, `A08`, `A12`)~~ — Done!
+8. **S08** — Packaging, signing, compatibility & upgrade contracts (automated contracts done; real `G1–G8` release qualification pending in `NEXT-S09` / `S09b`)
+9. Selected **Tier A** differentiators (`A01`, `A08`, `A12` done; `A02`, `A03` implemented with hardening pending in `S11–S12`)
+10. **v1.0 Closure (`NEXT-S09..S12`):** `S09a` -> `S10` -> `S11` -> `S12` -> `S09b` (`S09b` gated on `OQ-1` + `G1–G8`)

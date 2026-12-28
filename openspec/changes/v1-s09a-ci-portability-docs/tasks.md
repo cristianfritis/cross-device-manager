@@ -1,0 +1,33 @@
+## 1. CMake Presets & Platform-None Gating
+
+- [x] 1.1 Update `CMakePresets.json` to add configure and build presets for `linux-nosdbus` (`DEVMGR_WITH_SDBUS=OFF`, Debug, `CMAKE_EXPORT_COMPILE_COMMANDS=ON`), `platform-none` (`DEVMGR_PLATFORM=none`, `DEVMGR_BUILD_GUI=OFF`, `DEVMGR_BUILD_INTEGRATION_TESTS=OFF`, Debug — without any nonexistent `DEVMGR_BUILD_TUI` variable), and `windows-release` (`Visual Studio 17 2022`, x64, Release, `DEVMGR_PLATFORM=windows`, `DEVMGR_BUILD_GUI=ON`).
+- [x] 1.2 Update `CMakeLists.txt` (lines 147–149) to gate `add_subdirectory(tests/integration)` on `DEVMGR_BUILD_INTEGRATION_TESTS AND DEVMGR_PLATFORM STREQUAL "linux"` so `-DDEVMGR_PLATFORM=none -DDEVMGR_BUILD_INTEGRATION_TESTS=ON` excludes `devmgr_integration_tests` and `devmgr_pal_linux` even when `umockdev-1.0` is installed.
+
+## 2. Cross-Platform Test Portability & Windows Refusal Coverage
+
+- [x] 2.1 Create `tests/fakes/scoped_temp_dir.hpp` implementing a cross-platform RAII `devmgr::test::ScopedTempDir` rooted in `std::filesystem::temp_directory_path()` that exclusively acquires a brand-new directory via `create_directory()`, retries bounded attempts on name collision, exposes a deterministic generator entry point for testing, and removes only the directory it created (zero `<unistd.h>`, zero `::getpid()`, zero `/tmp` literals).
+- [x] 2.2 Add `tests/unit/test_scoped_temp_dir.cpp` (wired in `tests/CMakeLists.txt`) testing exclusive creation, forced name collision retry without touching pre-existing colliding directories or files, bounded failure without deleting pre-existing paths, and RAII cleanup.
+- [x] 2.3 Migrate `tests/unit/test_hardware_history.cpp` (removing `#include <unistd.h>` and `::getpid()`) and `cli/tests/test_cli.cpp` (removing hardcoded `/tmp/devmgr-cli-hist-...` around line 1394) to `ScopedTempDir`.
+- [x] 2.4 Extend `tests/fakes/backend_capability_invariant.hpp` to verify `caps.kernelLog` against `&set.kernelLog == &pal::refusingKernelLog()`.
+- [x] 2.5 Extend `tests/unit/test_windows_platform_backends.cpp` to assert `EXPECT_FALSE(caps.kernelLog)` and `Unsupported` refusal without OS contact for `privileged.snapshotDiff()`, `privileged.readDeviceLogs()`, and `kernelLog.readDeviceLogs()`.
+
+## 3. CI Workflow Expansion & Negative Controls
+
+- [x] 3.1 Update `.github/workflows/ci.yml` to configure, build, and run `ctest` for `linux-nosdbus` (verifying `DEVMGR_WITH_SDBUS=OFF` and absence of `devmgrd` and transport-dependent targets) AND for a clean configure with `-DCMAKE_DISABLE_FIND_PACKAGE_sdbus-c++=ON` (proving auto-OFF and zero transport targets without relying on host/container `sdbus-c++` presence).
+- [x] 3.2 Update `.github/workflows/ci.yml` to configure, build, and run `ctest` for `platform-none` AND run an independent negative control (`-DDEVMGR_PLATFORM=none -DDEVMGR_BUILD_INTEGRATION_TESTS=ON` inside the `unit` container where `pkg-config --exists umockdev-1.0` is asserted true), verifying `devmgr_integration_tests` and `devmgr_pal_linux` are absent from the generated targets.
+- [x] 3.3 Update the `clang-tidy` job in `.github/workflows/ci.yml` to assert it consumes `build/linux-debug/compile_commands.json` and lints Linux sources plus platform-neutral Windows sources (`platform/windows/src/windows_device_mapper.cpp` and `platform/windows/src/windows_hotplug_monitor.cpp`).
+- [x] 3.4 Expand the `windows-build-and-test` job in `.github/workflows/ci.yml` (building `windows-debug` with `DEVMGR_BUILD_GUI=ON`) to run a read-only CLI/GUI smoke covering `devices list`, `devices drivers`, `doctor --json`, `report --format json`, `history list`, and `devmgr-gui.exe --version` / `--self-test`.
+
+## 4. Repository Documentation Reconciliation
+
+- [x] 4.1 Reconcile `docs/BACKLOG.md` against baseline `4fde29c`: distinguish `S08` (automated contracts finished; real `G1–G8` qualification pending in `S09b`), mark `A02`/`A03` as implemented with hardening pending in `S10–S12`, and align `NEXT-S09..S12` with the five-slice closure sequence (`S09a -> S10 -> S11 -> S12 -> S09b`).
+- [x] 4.2 Reconcile `docs/PLATFORM-SUPPORT.md` to declare Linux systemd and Gentoo/glibc+Qt6 OpenRC (subject to `G6`, pre-tag Tier 2 fallback), remove unverified Alpine/musl claims, and document Windows 10 1607 (CLI/backend) and 1809 (GUI) Read-Only Preview floors.
+- [x] 4.3 Reconcile `docs/COMPATIBILITY-POLICY.md` to add D-Bus `ApiVersion 5` (`ReadDeviceLogs`) and document unprivileged CLI JSON / local hardware history schema versioning with v2 schemas explicitly marked as **planned** (not existing HEAD behavior).
+- [x] 4.4 Reconcile `packaging/signing/README.md` with the committed minisign public key `packaging/signing/devmgr.pub` (`8AFE327527D603BC`).
+
+## 5. Verification (`S09a` Merge Gate)
+
+- [ ] 5.1 Run `cmake --preset linux-debug`, `cmake --preset linux-nosdbus`, clean `-DCMAKE_DISABLE_FIND_PACKAGE_sdbus-c++=ON` (verifying `DEVMGR_WITH_SDBUS=OFF` and absence of `devmgrd`, `devmgr_ipc_tests`, `devmgr_fwupd_tests`, `devmgr_fake_fwupd`, `devmgr_fwupd_smoke`), `cmake --preset platform-none`, and the independent `-DDEVMGR_PLATFORM=none -DDEVMGR_BUILD_INTEGRATION_TESTS=ON` negative control (with `umockdev-1.0` present, verifying absence of `devmgr_integration_tests` and `devmgr_pal_linux`), executing `ctest --output-on-failure` on each. *(Pending real `umockdev-1.0` Docker container run — host lacked `umockdev` and Docker daemon was stopped; synthetic `umockdev-1.0.pc` passed 458/458 locally.)*
+- [ ] 5.2 Run formatting check (`clang-format-18` in CI; record exact local version gap if host lacks 18), Qt/sdbus/native-key purity guards, and `clang-tidy` against `build/linux-debug/compile_commands.json` (confirming Linux + `windows_device_mapper.cpp` + `windows_hotplug_monitor.cpp` coverage with zero diagnostics). *(Pending CI `clang-format-18` and resolution of pre-existing `4fde29c` `clang-tidy` errors in baseline files including `windows_device_mapper.cpp` and `cli.cpp`; purity guards, `compile_commands.json` coverage, and `scoped_temp_dir.hpp` `clang-tidy`/`clang-format` all passed locally.)*
+- [ ] 5.3 Verify Windows CI (`windows-debug` + `DEVMGR_BUILD_GUI=ON`) compiles cleanly under MSVC, passes `ctest` (including `test_scoped_temp_dir`, `test_hardware_history`, `test_cli`, and `test_windows_platform_backends` refusal checks), and passes the expanded CLI/GUI read-only smoke (record explicitly as pending if no Windows/MSVC runner is available locally). *(Not executed locally — Linux host has no MSVC/Windows runner.)*
+- [x] 5.4 Cross-check `docs/BACKLOG.md`, `docs/PLATFORM-SUPPORT.md`, `docs/COMPATIBILITY-POLICY.md`, and `packaging/signing/README.md` against `dbus_contract.hpp`, `packaging/signing/devmgr.pub`, and `CMakeLists.txt` with zero remaining contradictions.

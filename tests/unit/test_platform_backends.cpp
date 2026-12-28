@@ -50,6 +50,11 @@ TEST(PlatformBackendsInvariantTest, ImplementedButRefusingIsCaught) {
     const auto bad = capabilityMismatches(platform.caps, platform.set);
     ASSERT_EQ(bad.size(), 1U);
     EXPECT_EQ(bad.front(), "hotplug");
+
+    SyntheticBackends kernelLogMismatch;
+    kernelLogMismatch.caps.kernelLog = true;  // claims kernelLog while using refusingKernelLog()
+    EXPECT_EQ(capabilityMismatches(kernelLogMismatch.caps, kernelLogMismatch.set),
+              std::vector<std::string>{"kernelLog"});
 }
 
 TEST(PlatformBackendsInvariantTest, RealButReportedUnimplementedIsCaught) {

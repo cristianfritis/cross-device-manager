@@ -48,10 +48,75 @@ jobs:
              && build/linux-debug/cli/devmgr devices show --json \
                   \$(build/linux-debug/cli/devmgr devices list --json | grep -m1 '\"id\"' \
                      | sed 's/.*: *\"//; s/\".*//') > /dev/null"
+      - name: Capability-gated build (linux-nosdbus + clean no-discovery sdbus-c++)
+        # Verifies BOTH the explicit linux-nosdbus preset AND a clean configure
+        # with sdbus-c++ discovery disabled (proving absence of sdbus-c++ works
+        # without relying on a container where sdbus-c++ is installed).
+        run: |
+          docker compose -f test/docker-compose.yml run --rm unit bash -euo pipefail -c '
+            cmake --preset linux-nosdbus
+            grep -q "^DEVMGR_WITH_SDBUS:BOOL=OFF$" build/linux-nosdbus/CMakeCache.txt
+            bash scripts/assert-absent-targets.sh build/linux-nosdbus "^(devmgrd|devmgr_ipc_tests|devmgr_fwupd_tests|devmgr_fake_fwupd|devmgr_fwupd_smoke):"
+            cmake --build --preset linux-nosdbus
+            ctest --test-dir build/linux-nosdbus --output-on-failure
+
+            rm -rf /tmp/build-nosdbus-nodiscovery
+            cmake -S . -B /tmp/build-nosdbus-nodiscovery -G Ninja \
+              -DCMAKE_BUILD_TYPE=Debug \
+              -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+              -DCMAKE_DISABLE_FIND_PACKAGE_sdbus-c++=ON
+            grep -q "^DEVMGR_WITH_SDBUS:BOOL=OFF$" /tmp/build-nosdbus-nodiscovery/CMakeCache.txt
+            bash scripts/assert-absent-targets.sh /tmp/build-nosdbus-nodiscovery "^(devmgrd|devmgr_ipc_tests|devmgr_fwupd_tests|devmgr_fake_fwupd|devmgr_fwupd_smoke):"
+            cmake --build /tmp/build-nosdbus-nodiscovery
+            ctest --test-dir /tmp/build-nosdbus-nodiscovery --output-on-failure
+          '
+      - name: Capability-gated build (platform-none + umockdev negative control)
+        # Exercises the platform-none preset AND an independent negative control
+        # with DEVMGR_BUILD_INTEGRATION_TESTS=ON while umockdev-1.0 is genuinely
+        # present in the container, proving the CMakeLists.txt Linux guard still
+        # excludes devmgr_integration_tests and devmgr_pal_linux.
+        run: |
+          docker compose -f test/docker-compose.yml run --rm unit bash -euo pipefail -c '
+            cmake --preset platform-none
+            bash scripts/assert-absent-targets.sh build/platform-none "^(devmgr_integration_tests|devmgr_pal_linux):"
+            cmake --build --preset platform-none
+            ctest --test-dir build/platform-none --output-on-failure
+
+            pkg-config --exists umockdev-1.0
+            rm -rf /tmp/build-platform-none-neg
+            cmake -S . -B /tmp/build-platform-none-neg -G Ninja \
+              -DCMAKE_BUILD_TYPE=Debug \
+              -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+              -DDEVMGR_PLATFORM=none \
+              -DDEVMGR_BUILD_GUI=OFF \
+              -DDEVMGR_BUILD_INTEGRATION_TESTS=ON
+            grep -q "^UMOCKDEV_FOUND:INTERNAL=1$" /tmp/build-platform-none-neg/CMakeCache.txt
+            grep -q "^DEVMGR_BUILD_INTEGRATION_TESTS:BOOL=ON$" /tmp/build-platform-none-neg/CMakeCache.txt
+            bash scripts/assert-absent-targets.sh /tmp/build-platform-none-neg "^(devmgr_integration_tests|devmgr_pal_linux):"
+            cmake --build /tmp/build-platform-none-neg
+            ctest --test-dir /tmp/build-platform-none-neg --output-on-failure
+          '
       - name: Static analysis (clang-tidy)
         # Reuses the image built above (toolchain + deps + compile_commands.json baked in).
-        # Hard gate: any clang-tidy diagnostic in core/src fails the build.
-        run: docker compose -f test/docker-compose.yml run --rm unit bash -c "clang-tidy -p build/linux-debug --warnings-as-errors='*' core/src/*.cpp app/src/*.cpp platform/linux/src/*.cpp gui/src/*.cpp daemon/src/*.cpp cli/src/*.cpp tui/src/*.cpp tui/src/views/*.cpp"
+        # Verifies build/linux-debug/compile_commands.json covers Linux sources
+        # AND the platform-neutral Windows mapper/hotplug sources compiled on Linux.
+        run: |
+          docker compose -f test/docker-compose.yml run --rm unit bash -euo pipefail -c '
+            test -f build/linux-debug/compile_commands.json
+            grep -q "platform/windows/src/windows_device_mapper.cpp" build/linux-debug/compile_commands.json
+            grep -q "platform/windows/src/windows_hotplug_monitor.cpp" build/linux-debug/compile_commands.json
+            clang-tidy -p build/linux-debug --warnings-as-errors="*" \
+              core/src/*.cpp \
+              app/src/*.cpp \
+              platform/linux/src/*.cpp \
+              platform/windows/src/windows_device_mapper.cpp \
+              platform/windows/src/windows_hotplug_monitor.cpp \
+              gui/src/*.cpp \
+              daemon/src/*.cpp \
+              cli/src/*.cpp \
+              tui/src/*.cpp \
+              tui/src/views/*.cpp
+          '
 
   # Design verification (design-verification spec): drives the REAL devmgr-gui
   # and devmgr-tui and asserts what a user would actually see -- cross-surface
@@ -145,8 +210,24 @@ jobs:
         run: cmake --build --preset windows-debug
       - name: Unit tests
         run: ctest --test-dir build/windows-debug -C Debug --output-on-failure
-      - name: CLI inventory gate (no privileged helper present)
-        # The Windows half of the same gate the Linux job runs: inventory verbs
-        # need no daemon, no privileged channel and no elevation — which is the
-        # whole reason the CLI is not gated on an operating system.
-        run: build\windows-debug\cli\Debug\devmgr.exe devices list
+      - name: Read-only CLI & GUI smoke (no privileged helper present)
+        # The Windows half of the daemonless read-only smoke: inventory, doctor,
+        # report, history, and GUI self-test run with no daemon and no mutations.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & build\windows-debug\cli\Debug\devmgr.exe devices list | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build\windows-debug\cli\Debug\devmgr.exe devices drivers | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build\windows-debug\cli\Debug\devmgr.exe doctor --json | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build\windows-debug\cli\Debug\devmgr.exe report --format json | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build\windows-debug\cli\Debug\devmgr.exe history list | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build\windows-debug\gui\Debug\devmgr-gui.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          & build\windows-debug\gui\Debug\devmgr-gui.exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

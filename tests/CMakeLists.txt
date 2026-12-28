@@ -14,6 +14,7 @@ add_executable(devmgr_tests
     unit/test_diagnostics.cpp
     unit/test_diagnostic_report.cpp
     unit/test_hardware_history.cpp
+    unit/test_scoped_temp_dir.cpp
     unit/test_kernel_log.cpp
     unit/test_backend_wording.cpp
     unit/test_backend_parity.cpp
@@ -146,6 +147,11 @@ gtest_discover_tests(devmgr_tests)
 add_test(NAME native_property_key_guard
          COMMAND ${CMAKE_COMMAND} -DDEVMGR_SOURCE_DIR=${CMAKE_SOURCE_DIR}
                  -P ${CMAKE_SOURCE_DIR}/scripts/check-native-keys.cmake)
+
+if(UNIX)
+    add_test(NAME assert_absent_targets_guard
+             COMMAND bash ${CMAKE_SOURCE_DIR}/tests/scripts/test_assert_absent_targets.sh)
+endif()
 
 if(DEVMGR_PLATFORM STREQUAL "linux")
     add_test(NAME packaging_contract_guard

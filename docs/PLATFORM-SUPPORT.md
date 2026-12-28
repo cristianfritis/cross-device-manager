@@ -8,9 +8,9 @@ Manager v1.0.
 
 | Platform | Tier | Shipped Binaries | Capabilities |
 |---|---|---|---|
-| **Linux x86_64 (systemd)** — Ubuntu 22.04/24.04+, Debian 12+, Fedora 40+ | **Tier 1 (Stable)** | `devmgr-gui`, `devmgr-tui`, `devmgr`, `devmgrd` | Full read/write management, D-Bus ApiVersion 5, Polkit, snapshots, fwupd/DKMS, `/dev/kmsg` |
-| **Linux x86_64 (OpenRC / generic)** — Gentoo, Alpine/glibc-compat, generic tarball | **Tier 1 (Tarball)** | `devmgr-gui`, `devmgr-tui`, `devmgr`, `devmgrd` | Full read/write via `packaging/install.sh` + `packaging/devmgrd.initd` + D-Bus activation |
-| **Windows x86_64** — Windows 10/11 | **Read-Only Preview (v1.0)** | `devmgr-gui`, `devmgr` | Read-only device inventory, PCIe link & `CM_PROB_*` diagnostics, `devmgr doctor`. No privileged mutations, no daemon, no `/dev/kmsg`. |
+| **Linux x86_64 (systemd)** — Ubuntu 22.04/24.04+, Debian 12+, Fedora 40+ | **Tier 1 (Stable v1.0 target, subject to `G1–G5`/`G8`)** | `devmgr-gui`, `devmgr-tui`, `devmgr`, `devmgrd` | Full read/write management, D-Bus ApiVersion 5, Polkit, snapshots, fwupd/DKMS, `/dev/kmsg` |
+| **Linux x86_64 (OpenRC / generic tarball)** — Gentoo (glibc + Qt6) | **Tier 1 v1.0 target (subject to `G6`; pre-tag Tier 2 fallback if `G6` fails)** | `devmgr-gui`, `devmgr-tui`, `devmgr`, `devmgrd` | Full read/write via `packaging/install.sh` + `packaging/devmgrd.initd` + D-Bus activation. **Alpine / musl is unsupported** until a dedicated native musl build and test suite exists. |
+| **Windows x86_64** — Windows 10 v1607+ (CLI/backend), Windows 10 v1809+ / Windows 11 (GUI) | **Read-Only Preview (v1.0; not published as release asset)** | `devmgr` (1607+), `devmgr-gui` (1809+) | Read-only device inventory, PCIe link & `CM_PROB_*` diagnostics, `devmgr doctor`, `devmgr report`, `devmgr history`. No privileged mutations, no daemon, no `/dev/kmsg`. Below 1607 is unsupported; 1607–1803 is CLI-only. |
 
 ## 2. Shipped Artifacts & Verification
 
@@ -24,15 +24,16 @@ Every tagged Linux release (`v*`) cut by `.github/workflows/release.yml` produce
 - Detached `minisign` signatures (`*.minisig`) verified against `packaging/signing/devmgr.pub`
 - GitHub Build Provenance Attestation (`actions/attest-build-provenance@v2`)
 
-### Pre-Release Owner Gate
+### Pre-Release Owner Gate (`G1–G8`, full qualification tracked in `S09b`)
 
-Before publishing a non-draft v1.0 tag:
-1. Replace the placeholder `packaging/signing/devmgr.pub` with the real release signing key and configure `MINISIGN_SECRET_KEY` / `MINISIGN_PASSWORD` (per `packaging/signing/README.md`).
-2. Confirm `rpm-verify`, `reproducibility`, and `release` workflow jobs are green.
-3. Run the disposable VM gates:
+Before publishing a non-draft v1.0 tag (note: automated contract guards in `S08` are complete, while end-to-end `G1–G8` qualification remains pending `S09b`):
+1. Confirm `packaging/signing/devmgr.pub` (committed key ID `8AFE327527D603BC`) matches the configured `MINISIGN_SECRET_KEY` / `MINISIGN_PASSWORD` secrets (per `packaging/signing/README.md`).
+2. Confirm automated `G1–G3` jobs (Linux debug/nosdbus/platform-none, `clang-tidy`, RPM verification, extracted-ELF reproducibility) pass on the exact candidate tag commit.
+3. Run the disposable VM gates on the exact Stage 1a candidate artifacts:
    - `test/vm/phase8-sandbox-smoke.sh <usb-syspath>` (verifies `ProtectSystem=strict`, `CAP_SYS_MODULE`, `CAP_SYSLOG`, `/dev/kmsg`, `devmgr doctor`, and zero sandbox denials)
-   - `test/vm/upgrade-matrix.sh` (verifies fresh install, in-place upgrade, downgrade, and interrupted-install recovery)
-4. Run Windows CI build/test matrix (`windows-device-mapper`, `windows-hotplug-monitor`, `devmgr-gui`, `devmgr`).
+   - `test/vm/upgrade-matrix.sh` (`G5`: fresh install, bidirectional upgrade/downgrade with live daemon replacement, and interrupted-install recovery)
+   - Gentoo/glibc+Qt6 OpenRC VM smoke (`G6`: clean install, paired OpenRC upgrade/downgrade, interrupted-install recovery, exclusive `devmgrd` ownership; if `G6` fails, demote OpenRC to Tier 2 before cutting the final tag)
+4. Run Windows CI build/test matrix (`windows-debug` + GUI + CLI/GUI smoke) and mandatory native Windows Read-Only Preview smoke (`G7`, never published as a release asset), plus performance gate (`G8`).
 
 ## 3. Compatibility & Upgrade Guarantees
 
